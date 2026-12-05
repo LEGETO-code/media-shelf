@@ -304,7 +304,7 @@ details.more > .field, details.more > .two-col, details.more > .btn { margin-top
 .result:hover, .result:focus-visible { background: var(--surface-2); }
 .result img, .result .noimg { width: 48px; height: 48px; object-fit: cover; border-radius: 6px; background: var(--surface-2); flex-shrink: 0; display: grid; place-items: center; }
 .result b { display: block; line-height: 1.25; }
-.result small { color: var(--muted); }
+.result small { color: var(--muted); display: block; }
 .dup-warning { margin: 0; padding: 10px 12px; border-radius: 10px; background: color-mix(in srgb, #eab308 18%, transparent); font-size: 14px; }
 
 /* Film & TV labels */

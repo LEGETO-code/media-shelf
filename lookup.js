@@ -1,5 +1,6 @@
 // Online look-ups for titles, covers and barcodes. All sources are free and need no account:
-//  - Apple iTunes Search (movies, albums, audiobooks)
+//  - Wikipedia + Wikidata (films and TV: poster, year, director)
+//  - Apple iTunes Search (albums, audiobooks)
 //  - MusicBrainz + Cover Art Archive (music barcodes)
 //  - Open Library (books / audiobooks by ISBN)
 //  - UPCitemdb free tier (DVD / Blu-ray barcodes, ~100 look-ups a day)
@@ -72,6 +73,79 @@ async function itunesSearch(query, category) {
   })).filter(r => r.title);
 }
 
+// Films and TV: Apple's search stopped returning films, so these come from Wikipedia (poster, year)
+// and Wikidata (director). Both are free, need no account and allow calls from the browser.
+const WIKI_FILMISH = /\b(film|movie|animated|anime|television|tv series|tv special|sitcom|miniseries|series|documentary)\b/i;
+// People, companies and soundtracks also mention "film" ("British film producer"): leave them out.
+const WIKI_NOT_A_TITLE = /\b(producer|actor|actress|filmmaker|director|screenwriter|composer|company|studio|distributor|album|soundtrack|song|character|novel|singer|musician|sound effect|franchise|festival|award)\b|^(music|loud|sound)\b/i;
+const WIKI_BY = /\b(film|series|sitcom|special|documentary|movie) (by|directed by|created by)\b/i;
+
+// Wikipedia often has no picture for TV series; Apple's TV store still has season artwork.
+async function itunesSeasonArt(title) {
+  const data = await jsonp(`https://itunes.apple.com/search?term=${encodeURIComponent(title)}&media=tvShow&entity=tvSeason&limit=25&country=${country}`);
+  const seasons = (data?.results || []).filter(r => (r.artistName || '').toLowerCase() === title.toLowerCase() && r.artworkUrl100);
+  const first = seasons.find(r => /(Season|Series) 1\b/.test(r.collectionName)) || seasons[0];
+  return first ? bigArt(first.artworkUrl100) : null;
+}
+
+async function wikiQuery(api, params) {
+  return getJSON(`${api}?${new URLSearchParams({ format: 'json', formatversion: 2, origin: '*', ...params })}`);
+}
+
+async function wikidataDirectors(qids) {
+  if (!qids.length) return {};
+  const films = await wikiQuery('https://www.wikidata.org/w/api.php', { action: 'wbgetentities', ids: qids.join('|'), props: 'claims' });
+  const who = Object.fromEntries(qids.map(q => [q, (films?.entities?.[q]?.claims?.P57 || [])
+    .map(c => c.mainsnak?.datavalue?.value?.id).filter(Boolean).slice(0, 3)]));
+  const ids = [...new Set(Object.values(who).flat())];
+  if (!ids.length) return {};
+  const people = await wikiQuery('https://www.wikidata.org/w/api.php', { action: 'wbgetentities', ids: ids.slice(0, 50).join('|'), props: 'labels', languages: 'en' });
+  const name = id => people?.entities?.[id]?.labels?.en?.value;
+  return Object.fromEntries(Object.entries(who).map(([q, ps]) => [q, ps.map(name).filter(Boolean).join(', ')]));
+}
+
+async function wikipediaFilmSearch(query) {
+  const search = q => wikiQuery('https://en.wikipedia.org/w/api.php', {
+    action: 'query', generator: 'search', gsrsearch: q, gsrlimit: 10,
+    prop: 'pageimages|description|pageprops', piprop: 'thumbnail', pithumbsize: 500, pilicense: 'any', ppprop: 'wikibase_item',
+  });
+  // Ask twice: once leaning towards films, once as typed (for TV series and exact titles).
+  const [a, b] = await Promise.all([search(`${query} film`), search(query)]);
+  const seen = new Set();
+  const pages = [...(b?.query?.pages || []), ...(a?.query?.pages || [])]
+    .sort((x, y) => (x.index ?? 99) - (y.index ?? 99))
+    .filter(p => {
+      const d = p.description || '';
+      if (seen.has(p.pageid) || !WIKI_FILMISH.test(d) || /^List of/.test(p.title)) return false;
+      seen.add(p.pageid);
+      return !WIKI_NOT_A_TITLE.test(d) || WIKI_BY.test(d);
+    });
+  const top = pages.slice(0, 10);
+  let directors = {};
+  try { directors = await wikidataDirectors(top.map(p => p.pageprops?.wikibase_item).filter(Boolean)); } catch { /* still show results */ }
+  const results = top.map(p => {
+    const desc = p.description || '';
+    const tv = /television|tv series|sitcom|miniseries|\bseries\b/i.test(desc) && !/\bfilm\b/i.test(desc);
+    const special = /tv special|television special/i.test(desc);
+    return {
+      title: p.title.replace(/\s*\((?:\d{4} )?(?:[\w-]+ )?(?:film|movie|TV series|television series|miniseries)\)$/i, ''),
+      creator: directors[p.pageprops?.wikibase_item] || (desc.match(/\b(?:by|directed by) ([^,;(]+)$/i)?.[1] || '').trim(),
+      year: year((desc.match(/\b(19|20)\d\d\b/) || p.title.match(/\b(19|20)\d\d\b/) || [])[0]),
+      cover: p.thumbnail?.source || null,
+      category: 'Movies',
+      media_type: special ? 'TV special' : tv ? 'TV series' : /documentary/i.test(desc) ? 'Documentary' : 'Movie',
+      style: /\banime\b/i.test(desc) ? 'Anime' : /animat|cartoon|stop-motion/i.test(desc) ? 'Animated' : null,
+      detail: desc,
+      source: 'Wikipedia',
+    };
+  });
+  // Fill in missing pictures for the first couple of TV series.
+  await Promise.all(results.filter(r => !r.cover && r.media_type === 'TV series').slice(0, 2).map(async r => {
+    try { r.cover = await itunesSeasonArt(r.title); } catch { /* keep without picture */ }
+  }));
+  return results;
+}
+
 async function musicbrainzSearch(query) {
   const data = await getJSON(`https://musicbrainz.org/ws/2/release-group/?query=${encodeURIComponent(query)}&fmt=json&limit=8`);
   return (data?.['release-groups'] || []).map(r => ({
@@ -98,6 +172,7 @@ async function openLibrarySearch(query) {
 
 export async function searchOnline(query, category) {
   if (!query?.trim() || !navigator.onLine) return [];
+  if (category === 'Movies') return wikipediaFilmSearch(query.trim());
   let results = await itunesSearch(query, category);
   if (results.length < 3) {
     const more = category === 'Music' ? await musicbrainzSearch(query)

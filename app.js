@@ -4,7 +4,7 @@ import { searchOnline, lookupBarcode, coverToDataURL } from './lookup.js';
 import { openScanner, readText } from './scanner.js';
 import { extractFeatures, featuresUpToDate, findMatches, STRONG } from './match.js';
 
-const APP_VERSION = '2.2';
+const APP_VERSION = '2.2.1';
 const CATEGORIES = ['Movies', 'Music', 'Audiobooks'];
 // The stored value stays "Movies" so older copies of the app and synced data keep working; it is shown as "Film & TV".
 const CATEGORY_LABEL = { Movies: 'Film & TV', Music: 'Music', Audiobooks: 'Audiobooks' };
@@ -510,6 +510,14 @@ async function applyResult(r, overwrite = false) {
   if (r.barcode) form.barcode.value = r.barcode;
   if (r.category && (overwrite || !state.editing)) { setRadio('category', r.category); updateCreatorLabel(); }
   if (r.format && (overwrite || !state.editing)) fillFormatSelect(r.format);
+  ['media_type', 'style'].forEach(f => {
+    if (!r[f]) return;
+    const current = form.querySelector(`input[name=${f}]:checked`)?.value;
+    if (overwrite || !current || (f === 'media_type' && current === 'Movie' && !state.editing)) {
+      const radio = form.querySelector(`input[name=${f}][value="${r[f]}"]`);
+      if (radio) { radio.checked = true; lastChecked[f] = r[f]; }
+    }
+  });
   if (r.cover) {
     state.cover = r.cover;
     renderPhotos();
@@ -531,7 +539,7 @@ async function findDetails() {
   box.innerHTML = results.map((r, n) => `
     <button type="button" class="result" data-n="${n}">
       ${r.cover ? `<img src="${esc(r.cover)}" alt="" loading="lazy">` : '<span class="noimg">?</span>'}
-      <span><b>${esc(r.title)}</b><small>${esc([r.creator, r.year, r.source].filter(Boolean).join(' · '))}</small></span>
+      <span><b>${esc(r.title)}</b><small>${esc([r.creator, r.year, r.source].filter(Boolean).join(' · '))}</small>${r.detail ? `<small>${esc(r.detail)}</small>` : ''}</span>
     </button>`).join('') + '<p class="muted small">Tap the right one to fill in the details.</p>';
   box.onclick = async e => {
     const b = e.target.closest('.result'); if (!b) return;
