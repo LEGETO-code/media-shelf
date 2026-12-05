@@ -321,6 +321,7 @@ details.more > .field, details.more > .two-col, details.more > .btn { margin-top
 .chip .count { opacity: .55; font-weight: 400; }
 .chip.active { background-color: var(--movies); border-color: var(--movies); color: #fff; }
 .chip.active .count { opacity: .8; }
+.chip:disabled { opacity: .35; cursor: default; }
 .item .collection { color: var(--muted); font-size: 12px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .tag.aud-kids { color: #15803d; }
 .tag.aud-adults { color: #7c3aed; }

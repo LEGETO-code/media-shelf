@@ -4,7 +4,7 @@ import { searchOnline, lookupBarcode, coverToDataURL } from './lookup.js';
 import { openScanner, readText } from './scanner.js';
 import { extractFeatures, featuresUpToDate, findMatches, STRONG, FEATURE_VERSION } from './match.js';
 
-const APP_VERSION = '2.4.2';
+const APP_VERSION = '2.4.3';
 const CATEGORIES = ['Movies', 'Music', 'Audiobooks'];
 // The stored value stays "Movies" so older copies of the app and synced data keep working; it is shown as "Film & TV".
 const CATEGORY_LABEL = { Movies: 'Film & TV', Music: 'Music', Audiobooks: 'Audiobooks' };
@@ -280,6 +280,10 @@ function thumbHTML(i, cls = 'thumb') {
     : `<div class="${cls} placeholder noimg" aria-hidden="true">${FORMAT_ICON[i.format] || CATEGORY_ICON[i.category] || '💿'}</div>`;
 }
 
+// A filter button that would show nothing (with the other choices made) stays visible but greyed out.
+// The chosen one always stays tappable, so it can be switched off.
+const chipOff = (n, active) => (n || active ? '' : ' disabled title="Nothing matches together with your other choices"');
+
 // Music / Audiobooks: one chip per genre in use.
 function renderGenreFilters(viewItems) {
   const box = $('#labelFilters');
@@ -291,7 +295,7 @@ function renderGenreFilters(viewItems) {
   box.setAttribute('aria-label', `${catLabel(state.category)} filters`);
   box.innerHTML = used.length ? `<div class="chip-group" role="group" aria-label="Genre">${used.map(g => {
     const n = inCat.filter(i => i.genre === g && (!state.format || i.format === state.format)).length;
-    return `<button type="button" class="chip genre${state.genre === g ? ' active' : ''}" data-genre="${esc(g)}" aria-pressed="${state.genre === g}">${esc(g)} <span class="count">${n}</span></button>`;
+    return `<button type="button" class="chip genre${state.genre === g ? ' active' : ''}" data-genre="${esc(g)}" aria-pressed="${state.genre === g}"${chipOff(n, state.genre === g)}>${esc(g)} <span class="count">${n}</span></button>`;
   }).join('')}</div>` : '';
 }
 
@@ -316,16 +320,17 @@ function renderLabelFilters(viewItems) {
     const countFor = (field, value) => films.filter(i => i[field] === value && (!state.format || i.format === state.format) &&
       Object.entries(state.labels).every(([f, v]) => f === field || !v || i[f] === v)).length;
     box.innerHTML = Object.entries(FILM_LABELS).map(([field, { name, options }]) => {
-      const chips = options.map(o => [o, countFor(field, o)]).filter(([o, n]) => n || state.labels[field] === o);
+      // Every label you have stays in place; ones that would show nothing with the current choice are greyed out.
+    const chips = options.filter(o => state.labels[field] === o || films.some(i => i[field] === o)).map(o => [o, countFor(field, o)]);
       return chips.length ? `<div class="chip-group" role="group" aria-label="${esc(name)}">${chips.map(([o, n]) =>
-        `<button type="button" class="chip${state.labels[field] === o ? ' active' : ''}" data-field="${field}" data-value="${esc(o)}" aria-pressed="${state.labels[field] === o}">${esc(o)} <span class="count">${n}</span></button>`).join('')}</div>` : '';
+        `<button type="button" class="chip${state.labels[field] === o ? ' active' : ''}" data-field="${field}" data-value="${esc(o)}" aria-pressed="${state.labels[field] === o}"${chipOff(n, state.labels[field] === o)}>${esc(o)} <span class="count">${n}</span></button>`).join('')}</div>` : '';
     }).join('');
   }
   // "Box sets & collections": show only films that belong to one, grouped by set.
   const inSets = films.filter(i => i.collection && (!state.format || i.format === state.format) && Object.entries(state.labels).every(([f, v]) => !v || i[f] === v)).length;
-  if (show && (inSets || state.inSet)) {
-    box.insertAdjacentHTML('beforeend', `<div class="chip-group"><button type="button" class="chip${state.inSet ? ' active' : ''}" data-toggle="inSet" aria-pressed="${!!state.inSet}">Box sets &amp; collections <span class="count">${inSets}</span></button></div>`);
-  } else if (!inSets) state.inSet = false;
+  if (show && (state.inSet || films.some(i => i.collection))) {
+    box.insertAdjacentHTML('beforeend', `<div class="chip-group"><button type="button" class="chip${state.inSet ? ' active' : ''}" data-toggle="inSet" aria-pressed="${!!state.inSet}"${chipOff(inSets, state.inSet)}>Box sets &amp; collections <span class="count">${inSets}</span></button></div>`);
+  } else state.inSet = false;
   $('#datalistCollections').innerHTML = [...new Set(live().map(i => i.collection).filter(Boolean))].sort().map(c => `<option value="${esc(c)}">`).join('');
 }
 
