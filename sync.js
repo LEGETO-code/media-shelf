@@ -6,9 +6,12 @@ import * as db from './db.js';
 import { DEFAULT_CONFIG } from './config.js';
 
 const TABLE = 'media_items';
-const PULL_PAGE = 50;
-const PUSH_BATCH = 10;
+const PULL_PAGE = 20;
+const PUSH_BATCH = 3; // items can carry several photos, so keep uploads small
 const FIELDS = ['id', 'title', 'creator', 'year', 'category', 'format', 'photo', 'notes', 'created_at', 'updated_at', 'deleted'];
+// Everything else lives in one flexible "extra" column, so new fields never need a database change.
+export const EXTRA_FIELDS = ['status', 'barcode', 'edition', 'condition', 'price', 'purchase_date', 'location',
+  'loaned_to', 'loaned_date', 'cover'];
 
 let listeners = [];
 export function onStatus(fn) { listeners.push(fn); }
@@ -115,8 +118,24 @@ async function validSession(cfg) {
   return storeSession(await res.json());
 }
 
-const toRow = item => Object.fromEntries(FIELDS.map(f => [f, item[f] ?? null]));
-const fromRow = row => ({ ...Object.fromEntries(FIELDS.map(f => [f, row[f] ?? null])), deleted: !!row.deleted, dirty: false });
+function toRow(item) {
+  const row = Object.fromEntries(FIELDS.map(f => [f, item[f] ?? null]));
+  const photos = item.photos || (item.photo ? [item.photo] : []);
+  row.photo = photos[0] || null;
+  row.extra = Object.fromEntries(EXTRA_FIELDS.map(f => [f, item[f] ?? null]));
+  row.extra.extra_photos = photos.slice(1);
+  return row;
+}
+function fromRow(row) {
+  const extra = row.extra || {};
+  const item = Object.fromEntries(FIELDS.map(f => [f, row[f] ?? null]));
+  EXTRA_FIELDS.forEach(f => { item[f] = extra[f] ?? null; });
+  item.photos = [row.photo, ...(extra.extra_photos || [])].filter(Boolean);
+  item.status = item.status || 'owned';
+  item.deleted = !!row.deleted;
+  item.dirty = false;
+  return item;
+}
 const newer = (a, b) => new Date(a).getTime() > new Date(b).getTime();
 
 let running = null;
@@ -166,7 +185,11 @@ async function doSync() {
         headers: { ...h, Prefer: 'resolution=merge-duplicates,return=minimal' },
         body: JSON.stringify(batch.map(toRow)),
       });
-      if (!res.ok) throw await readError(res, 'Upload failed');
+      if (!res.ok) {
+        const err = await readError(res, 'Upload failed');
+        if (/extra/.test(err.message)) err.message = 'The database needs the one-time update (run update-v2.sql in Supabase).';
+        throw err;
+      }
       // Only clear the flag if the item was not edited again while uploading.
       const done = [];
       for (const item of batch) {

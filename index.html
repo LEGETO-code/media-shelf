@@ -30,6 +30,12 @@
     </button>
   </header>
 
+  <div class="views" id="views" role="tablist" aria-label="Show">
+    <button type="button" data-view="owned" class="active">Collection <span class="count"></span></button>
+    <button type="button" data-view="wishlist">Wishlist <span class="count"></span></button>
+    <button type="button" data-view="loaned">Lent out <span class="count"></span></button>
+  </div>
+
   <nav class="tabs" id="tabs" aria-label="Categories">
     <button type="button" data-cat="All" class="active">All <span class="count"></span></button>
     <button type="button" data-cat="Movies">Movies <span class="count"></span></button>
@@ -38,7 +44,12 @@
   </nav>
 
   <div class="toolbar">
-    <input type="search" id="search" placeholder="Search titles, artists, directors…" autocomplete="off">
+    <div class="search-wrap">
+      <input type="search" id="search" placeholder="Search titles, artists, directors…" autocomplete="off">
+      <button type="button" id="scanSearchBtn" class="search-cam" aria-label="Scan a barcode or photo to check if you already have it" title="Do I already have it?">
+        <svg viewBox="0 0 24 24" width="22" height="22" aria-hidden="true"><path fill="currentColor" d="M9 3 7.2 5H4a2 2 0 0 0-2 2v12a2 2 0 0 0 2 2h16a2 2 0 0 0 2-2V7a2 2 0 0 0-2-2h-3.2L15 3H9zm3 5a5 5 0 1 1 0 10 5 5 0 0 1 0-10zm0 2a3 3 0 1 0 0 6 3 3 0 0 0 0-6z"/></svg>
+      </button>
+    </div>
     <div class="toolbar-row">
       <select id="formatFilter" aria-label="Filter by format"><option value="">All formats</option></select>
       <select id="sort" aria-label="Sort">
@@ -67,28 +78,46 @@
         <button type="submit" class="link strong">Save</button>
       </div>
       <div class="sheet-body">
+        <div class="quick-fill">
+          <button type="button" class="btn ghost" id="formScanBtn">
+            <svg viewBox="0 0 24 24" width="20" height="20" aria-hidden="true"><path fill="currentColor" d="M2 5h2v14H2zm3 0h1v14H5zm2 0h2v14H7zm3 0h1v14h-1zm3 0h2v14h-2zm3 0h1v14h-1zm2 0h3v14h-3z"/></svg>
+            Scan barcode
+          </button>
+          <span class="muted small">fills in the details for you</span>
+        </div>
+
         <div class="photo-box">
           <img id="photoPreview" alt="" hidden>
           <div id="photoPlaceholder" class="photo-placeholder">No photo yet</div>
+          <span id="coverNote" class="cover-note" hidden>Cover from the internet</span>
         </div>
+        <div id="photoStrip" class="photo-strip"></div>
         <div class="photo-actions">
           <label class="btn">
             <input type="file" id="photoCamera" accept="image/*" capture="environment" hidden>
             Take photo
           </label>
           <label class="btn">
-            <input type="file" id="photoLibrary" accept="image/*" hidden>
-            Choose photo
+            <input type="file" id="photoLibrary" accept="image/*" multiple hidden>
+            Choose photos
           </label>
-          <button type="button" class="btn ghost" id="photoRemove" hidden>Remove</button>
         </div>
+        <p class="muted small" id="photoHint">Up to 4 photos, e.g. front, back and the disc. Tap a small photo to make it the main one.</p>
 
         <div class="field">
           <span>Category</span>
           <div class="segmented" id="categoryField" role="radiogroup" aria-label="Category">
-          <label><input type="radio" name="category" value="Movies" checked><span>Movies</span></label>
-          <label><input type="radio" name="category" value="Music"><span>Music</span></label>
-          <label><input type="radio" name="category" value="Audiobooks"><span>Audiobooks</span></label>
+            <label><input type="radio" name="category" value="Movies" checked><span>Movies</span></label>
+            <label><input type="radio" name="category" value="Music"><span>Music</span></label>
+            <label><input type="radio" name="category" value="Audiobooks"><span>Audiobooks</span></label>
+          </div>
+        </div>
+
+        <div class="field">
+          <span>I…</span>
+          <div class="segmented two" id="statusField" role="radiogroup" aria-label="Status">
+            <label><input type="radio" name="status" value="owned" checked><span>Own it</span></label>
+            <label><input type="radio" name="status" value="wishlist"><span>Want it (wishlist)</span></label>
           </div>
         </div>
 
@@ -101,10 +130,16 @@
           <input name="customFormat" id="customFormat" placeholder="e.g. 8-track, HD DVD, Reel-to-reel">
         </label>
 
-        <label class="field">
+        <div class="field">
           <span>Title <em>*</em></span>
-          <input name="title" id="titleInput" required placeholder="Movie, album or book title">
-        </label>
+          <div class="input-with-btn">
+            <input name="title" id="titleInput" required placeholder="Movie, album or book title">
+            <button type="button" class="btn ghost" id="findDetailsBtn">Find details</button>
+          </div>
+        </div>
+        <div id="onlineResults" class="online-results" hidden></div>
+        <p class="dup-warning" id="dupWarning" hidden></p>
+
         <label class="field">
           <span id="creatorLabel">Director</span>
           <input name="creator" id="creatorInput">
@@ -113,14 +148,66 @@
           <span>Year</span>
           <input name="year" type="number" inputmode="numeric" min="1800" max="2100" placeholder="e.g. 1994">
         </label>
+
+        <details class="more" id="moreDetails">
+          <summary>More details</summary>
+          <label class="field"><span>Barcode</span><input name="barcode" id="barcodeInput" inputmode="numeric" autocomplete="off"></label>
+          <label class="field"><span>Edition</span><input name="edition" placeholder="e.g. Steelbook, Director's cut, Limited edition"></label>
+          <label class="field"><span>Condition</span>
+            <select name="condition">
+              <option value="">—</option><option>Sealed / new</option><option>Mint</option><option>Near mint</option>
+              <option>Very good</option><option>Good</option><option>Fair</option><option>Poor</option>
+            </select>
+          </label>
+          <div class="two-col">
+            <label class="field"><span>Price paid</span><input name="price" inputmode="decimal" placeholder="e.g. 9.99"></label>
+            <label class="field"><span>Date bought</span><input name="purchase_date" type="date"></label>
+          </div>
+          <label class="field"><span>Where it's kept</span><input name="location" placeholder="e.g. Living room shelf 2, Box A"></label>
+        </details>
+
+        <details class="more" id="loanDetails">
+          <summary>Lent out</summary>
+          <div class="two-col">
+            <label class="field"><span>Lent to</span><input name="loaned_to" id="loanedTo" placeholder="Name"></label>
+            <label class="field"><span>Since</span><input name="loaned_date" id="loanedDate" type="date"></label>
+          </div>
+          <button type="button" class="btn ghost wide" id="returnedBtn">It's been returned</button>
+        </details>
+
         <label class="field">
           <span>Notes</span>
-          <textarea name="notes" rows="3" placeholder="Edition, condition, where you bought it…"></textarea>
+          <textarea name="notes" rows="3" placeholder="Anything else"></textarea>
         </label>
         <p class="form-error" id="formError" hidden></p>
         <button type="button" class="btn danger wide" id="deleteBtn" hidden>Delete item</button>
       </div>
     </form>
+  </dialog>
+
+  <!-- Camera scanner -->
+  <dialog id="scanDialog" class="scan">
+    <div class="scan-head"><h2 id="scanTitle">Scan</h2></div>
+    <div class="scan-view">
+      <video id="scanVideo" playsinline muted autoplay></video>
+      <div class="scan-frame"></div>
+    </div>
+    <p id="scanHint" class="scan-hint"></p>
+    <div class="scan-actions">
+      <button type="button" id="scanCancel" class="btn ghost">Cancel</button>
+      <button type="button" id="scanShutter" class="btn">Take photo of cover</button>
+    </div>
+    <label class="link small scan-file"><input type="file" id="scanFile" accept="image/*" capture="environment" hidden>Use the camera app instead</label>
+  </dialog>
+
+  <!-- "Do I already have it?" results -->
+  <dialog id="matchDialog" class="sheet">
+    <div class="sheet-head">
+      <span></span>
+      <h2>Do I have it?</h2>
+      <button type="button" class="link strong" data-close>Close</button>
+    </div>
+    <div class="sheet-body" id="matchBody"></div>
   </dialog>
 
   <!-- Settings -->
@@ -146,7 +233,7 @@
         <div id="syncSetup">
           <p class="muted">Your collection is saved on this device and works offline. To see it on your other devices, connect a free Supabase project (see the setup guide), then sign in with the same account on every device.</p>
           <label class="field"><span>Supabase project URL</span><input id="cfgUrl" placeholder="https://xxxx.supabase.co" autocomplete="off" autocapitalize="off"></label>
-          <label class="field"><span>Supabase anon key</span><input id="cfgKey" placeholder="eyJ…" autocomplete="off" autocapitalize="off"></label>
+          <label class="field"><span>Supabase key</span><input id="cfgKey" placeholder="sb_publishable_…" autocomplete="off" autocapitalize="off"></label>
           <button type="button" class="btn wide" id="cfgSave">Save sync settings</button>
         </div>
         <form id="signInForm" hidden>
@@ -175,17 +262,19 @@
       </section>
 
       <section class="card">
-        <h3>Backup</h3>
-        <p class="muted">Save a copy of your whole collection, photos included, as a file. You can restore it on any device.</p>
+        <h3>Backup &amp; export</h3>
+        <p class="muted">A backup file holds everything, photos included, and can be restored on any device. The spreadsheet opens in Excel, Numbers or Google Sheets.</p>
         <div class="row">
           <button type="button" class="btn" id="exportBtn">Export backup</button>
           <label class="btn ghost"><input type="file" id="importFile" accept="application/json,.json" hidden>Import backup</label>
         </div>
+        <button type="button" class="btn ghost wide" id="csvBtn">Export spreadsheet (Excel)</button>
       </section>
 
       <section class="card">
-        <h3>About storage</h3>
+        <h3>About</h3>
         <p class="muted" id="storageInfo">Everything is stored on this device.</p>
+        <p class="muted">Media Shelf version <span id="appVersion"></span></p>
       </section>
     </div>
   </dialog>

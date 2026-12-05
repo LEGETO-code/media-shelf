@@ -41,3 +41,6 @@ create policy "Owners manage their items" on public.media_items
   for all to authenticated
   using (auth.uid() = user_id)
   with check (auth.uid() = user_id);
+
+-- Version 2: flexible column for extra details (barcode, loans, wishlist, extra photos, ...)
+alter table public.media_items add column if not exists extra jsonb not null default '{}'::jsonb;

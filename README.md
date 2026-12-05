@@ -6,6 +6,15 @@ A free app for cataloguing your physical media (DVD, Blu-ray, 4K UHD, VHS, Laser
 - Works **fully offline**. Everything is saved on the device first.
 - Optional **sync** between devices: sign in with the same account and your collection appears everywhere.
 - **Backup**: export the whole collection, photos included, to a single file.
+- **Version 2:**
+  - **Scan barcode** fills in the details for you.
+  - **Find details** looks up a cover, year and director/artist/author by title.
+  - **Do I already have it?** Tap the camera in the search bar, then scan a barcode or photograph a cover.
+  - **Wishlist** and **Lent out** lists.
+  - Extra fields: edition, condition, price, date bought, where it's kept.
+  - Up to 4 photos per item.
+  - A warning when you add something you already have.
+  - **Export to a spreadsheet** (Excel/CSV).
 - Costs nothing. It uses GitHub Pages (free hosting) and Supabase's free plan (sync), with no card, no trial and no subscription.
 
 ## Files
@@ -18,6 +27,9 @@ A free app for cataloguing your physical media (DVD, Blu-ray, 4K UHD, VHS, Laser
 | `config.js` | Your Supabase details (fill in once) |
 | `sw.js`, `manifest.webmanifest`, `icon*.png`, `icon.svg`, `apple-touch-icon.png` | Make it installable and usable offline |
 | `supabase-setup.sql` | Creates the sync database table (run once) |
+| `update-v2.sql` | One-time database update for version 2 |
+| `lookup.js`, `scanner.js`, `zxing.min.js` | Online look-ups and the barcode reader |
+| `tesseract*`, `worker.min.js`, `eng.traineddata.gz` | Reads text on covers (works offline after first use) |
 
 ## Setup (one time, about 15 minutes)
 

@@ -1,29 +1,56 @@
 import * as db from './db.js';
 import * as sync from './sync.js';
+import { searchOnline, lookupBarcode, coverToDataURL } from './lookup.js';
+import { openScanner, readText } from './scanner.js';
 
+const APP_VERSION = '2.0';
 const CATEGORIES = ['Movies', 'Music', 'Audiobooks'];
 const FORMATS = ['DVD', 'Blu-ray', '4K UHD Blu-ray', 'VHS', 'LaserDisc', 'CD', 'Vinyl', 'Cassette', 'MiniDisc', 'MP3 CD'];
 const CREATOR_LABEL = { Movies: 'Director', Music: 'Artist', Audiobooks: 'Author / Narrator' };
 const FORMAT_ICON = { DVD: '📀', 'Blu-ray': '📀', '4K UHD Blu-ray': '📀', LaserDisc: '📀', CD: '💿', 'MP3 CD': '💿', MiniDisc: '💽', VHS: '📼', Cassette: '📼', Vinyl: '🎶' };
 const CATEGORY_ICON = { Movies: '🎬', Music: '🎵', Audiobooks: '🎧' };
+const MAX_PHOTOS = 4;
+const DETAIL_FIELDS = ['barcode', 'edition', 'condition', 'price', 'purchase_date', 'location', 'loaned_to', 'loaned_date'];
 
 const $ = sel => document.querySelector(sel);
-const state = { items: [], category: 'All', format: '', query: '', sort: localStorage.getItem('sort') || 'title', editing: null, photo: null };
+const state = {
+  items: [], view: 'owned', category: 'All', format: '', query: '',
+  sort: localStorage.getItem('sort') || 'title',
+  editing: null, photos: [], cover: null, prefill: null,
+};
 
 // ---------- helpers ----------
 const uuid = () => (crypto.randomUUID ? crypto.randomUUID() :
   '10000000-1000-4000-8000-100000000000'.replace(/[018]/g, c => (c ^ crypto.getRandomValues(new Uint8Array(1))[0] & 15 >> c / 4).toString(16)));
 const esc = s => String(s ?? '').replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
 const norm = s => String(s ?? '').toLowerCase().normalize('NFD').replace(/[̀-ͯ]/g, '');
-const sortKey = s => norm(s).replace(/^(the|a|an) /, '');
+const sortKey = s => norm(s).replace(/[^a-z0-9 ]+/g, ' ').replace(/\s+/g, ' ').trim().replace(/^(the|a|an) /, '');
+const today = () => new Date().toISOString().slice(0, 10);
 const live = () => state.items.filter(i => !i.deleted);
+const owned = i => i.status !== 'wishlist';
+const imageOf = i => i.photos?.[0] || i.cover || null;
+
+function normalizeItem(i) {
+  if (!i.photos) i.photos = i.photo ? [i.photo] : [];
+  if (!i.status) i.status = 'owned';
+  return i;
+}
 
 let toastTimer;
-function toast(msg) {
+function toast(msg, ms = 2800) {
   const t = $('#toast');
   t.textContent = msg; t.hidden = false;
   clearTimeout(toastTimer);
-  toastTimer = setTimeout(() => { t.hidden = true; }, 2600);
+  toastTimer = setTimeout(() => { t.hidden = true; }, ms);
+}
+
+function canvasToJpeg(canvas, max = 1200, quality = 0.78) {
+  const s = Math.min(1, max / Math.max(canvas.width, canvas.height));
+  if (s === 1) return canvas.toDataURL('image/jpeg', quality);
+  const c = document.createElement('canvas');
+  c.width = Math.round(canvas.width * s); c.height = Math.round(canvas.height * s);
+  c.getContext('2d').drawImage(canvas, 0, 0, c.width, c.height);
+  return c.toDataURL('image/jpeg', quality);
 }
 
 async function resizeImage(file, max = 1200, quality = 0.78) {
@@ -35,29 +62,76 @@ async function resizeImage(file, max = 1200, quality = 0.78) {
       i.onerror = () => reject(new Error('That image could not be opened. Try a JPEG or PNG photo.'));
       i.src = url;
     });
-    const scale = Math.min(1, max / Math.max(img.naturalWidth, img.naturalHeight));
-    const canvas = document.createElement('canvas');
-    canvas.width = Math.round(img.naturalWidth * scale);
-    canvas.height = Math.round(img.naturalHeight * scale);
-    canvas.getContext('2d').drawImage(img, 0, 0, canvas.width, canvas.height);
-    return canvas.toDataURL('image/jpeg', quality);
+    const c = document.createElement('canvas');
+    c.width = img.naturalWidth; c.height = img.naturalHeight;
+    c.getContext('2d').drawImage(img, 0, 0);
+    return canvasToJpeg(c, max, quality);
   } finally {
     URL.revokeObjectURL(url);
   }
 }
 
+// Fuzzy text matching, used to recognise items from the words read off a cover.
+const STOP = new Set(['the', 'a', 'an', 'of', 'and', 'to', 'in', 'on', 'at', 'for', 'with', 'by', 'de', 'la', 'le', 'dvd', 'blu', 'ray',
+  'bluray', 'disc', 'discs', 'cd', 'edition', 'special', 'collection', 'vol', 'volume', 'part', 'widescreen', 'region', 'pg', 'uhd', '4k']);
+const words = s => norm(s).replace(/[^a-z0-9]+/g, ' ').split(' ').filter(w => w.length >= 2);
+function lev(a, b) {
+  if (Math.abs(a.length - b.length) > 1) return 2;
+  const prev = Array.from({ length: b.length + 1 }, (_, j) => j);
+  for (let i = 1; i <= a.length; i++) {
+    let diag = prev[0]; prev[0] = i;
+    for (let j = 1; j <= b.length; j++) {
+      const tmp = prev[j];
+      prev[j] = Math.min(prev[j] + 1, prev[j - 1] + 1, diag + (a[i - 1] === b[j - 1] ? 0 : 1));
+      diag = tmp;
+    }
+  }
+  return prev[b.length];
+}
+function textMatches(text) {
+  const seen = new Set(words(text));
+  const has = w => seen.has(w) || (w.length >= 5 && [...seen].some(o => lev(o, w) <= 1));
+  const results = [];
+  for (const item of live()) {
+    let tw = words(item.title).filter(w => !STOP.has(w));
+    if (!tw.length) tw = words(item.title);
+    if (!tw.length) continue;
+    const hits = tw.filter(has).length;
+    let score = hits / tw.length;
+    if (tw.length === 1 && tw[0].length < 4 && !seen.has(tw[0])) score = 0;
+    const cw = words(item.creator).filter(w => !STOP.has(w) && w.length >= 3);
+    if (score > 0 && cw.some(has)) score = Math.min(1, score + 0.25);
+    if (score >= 0.5) results.push({ item, score });
+  }
+  return results.sort((a, b) => b.score - a.score).slice(0, 8);
+}
+
+function findDuplicates({ id, title, format, barcode }) {
+  const key = sortKey(title);
+  const others = live().filter(i => i.id !== id);
+  const exact = others.filter(i => (barcode && i.barcode === barcode) || (key && sortKey(i.title) === key && i.format === format));
+  const similar = others.filter(i => !exact.includes(i) && key && sortKey(i.title) === key);
+  return { exact, similar };
+}
+
 // ---------- rendering ----------
 async function load() {
-  state.items = await db.allItems();
+  state.items = (await db.allItems()).map(normalizeItem);
   render();
+}
+
+function inView(i) {
+  if (state.view === 'wishlist') return i.status === 'wishlist';
+  if (state.view === 'loaned') return owned(i) && !!i.loaned_to;
+  return owned(i);
 }
 
 function filtered() {
   const q = norm(state.query.trim());
-  const list = live().filter(i =>
+  const list = live().filter(i => inView(i) &&
     (state.category === 'All' || i.category === state.category) &&
     (!state.format || i.format === state.format) &&
-    (!q || norm(`${i.title} ${i.creator} ${i.format} ${i.year ?? ''} ${i.notes}`).includes(q)));
+    (!q || norm(`${i.title} ${i.creator} ${i.format} ${i.year ?? ''} ${i.notes} ${i.barcode ?? ''} ${i.edition ?? ''} ${i.location ?? ''} ${i.loaned_to ?? ''}`).includes(q)));
   const by = {
     title: (a, b) => sortKey(a.title).localeCompare(sortKey(b.title)),
     recent: (a, b) => (b.created_at || '').localeCompare(a.created_at || ''),
@@ -68,36 +142,51 @@ function filtered() {
   return list.sort(by);
 }
 
+function thumbHTML(i, cls = 'thumb') {
+  const img = imageOf(i);
+  return img ? `<img class="${cls}" src="${esc(img)}" alt="" loading="lazy">`
+    : `<div class="${cls} placeholder noimg" aria-hidden="true">${FORMAT_ICON[i.format] || CATEGORY_ICON[i.category] || '💿'}</div>`;
+}
+
 function render() {
   const items = live();
-  // tab counts
+  const counts = { owned: items.filter(owned).length, wishlist: items.filter(i => i.status === 'wishlist').length, loaned: items.filter(i => owned(i) && i.loaned_to).length };
+  document.querySelectorAll('#views button').forEach(b => {
+    b.classList.toggle('active', b.dataset.view === state.view);
+    b.querySelector('.count').textContent = counts[b.dataset.view] || '';
+  });
+  const viewItems = items.filter(inView);
   document.querySelectorAll('#tabs button').forEach(b => {
     const cat = b.dataset.cat;
-    const n = cat === 'All' ? items.length : items.filter(i => i.category === cat).length;
+    const n = cat === 'All' ? viewItems.length : viewItems.filter(i => i.category === cat).length;
     b.querySelector('.count').textContent = n || '';
     b.classList.toggle('active', cat === state.category);
   });
-  // format filter options (only formats that exist)
-  const formats = [...new Set(items.map(i => i.format).filter(Boolean))].sort();
-  const ff = $('#formatFilter');
+  const formats = [...new Set(viewItems.map(i => i.format).filter(Boolean))].sort();
   if (state.format && !formats.includes(state.format)) state.format = '';
-  ff.innerHTML = '<option value="">All formats</option>' + formats.map(f => `<option${f === state.format ? ' selected' : ''}>${esc(f)}</option>`).join('');
+  $('#formatFilter').innerHTML = '<option value="">All formats</option>' + formats.map(f => `<option${f === state.format ? ' selected' : ''}>${esc(f)}</option>`).join('');
 
   const list = filtered();
   $('#grid').innerHTML = list.map(i => `
     <button class="item" type="button" data-id="${esc(i.id)}">
-      ${i.photo ? `<img class="thumb" src="${i.photo}" alt="" loading="lazy">`
-                : `<div class="thumb placeholder" aria-hidden="true">${FORMAT_ICON[i.format] || CATEGORY_ICON[i.category] || '💿'}</div>`}
+      ${thumbHTML(i)}
       <div class="info">
         <div class="title">${esc(i.title)}</div>
         <div class="creator">${esc([i.creator, i.year].filter(Boolean).join(' · ')) || '&nbsp;'}</div>
-        <div class="tags"><span class="tag">${esc(i.format || '—')}</span><span class="tag cat-${esc(i.category)}">${esc(i.category)}</span></div>
+        <div class="tags">
+          <span class="tag">${esc(i.format || '—')}</span><span class="tag cat-${esc(i.category)}">${esc(i.category)}</span>
+          ${i.loaned_to && owned(i) ? `<span class="tag loan">Lent to ${esc(i.loaned_to)}</span>` : ''}
+        </div>
       </div>
     </button>`).join('');
 
   const empty = $('#empty');
-  if (!items.length) {
-    empty.innerHTML = `<div class="big">📀</div><h2>Your shelf is empty</h2><p>Tap the <b>+</b> button to add your first DVD, Blu-ray, CD, vinyl, VHS or audiobook.</p>`;
+  if (!viewItems.length) {
+    empty.innerHTML = {
+      owned: `<div class="big">📀</div><h2>Your shelf is empty</h2><p>Tap <b>+</b> to add your first DVD, Blu-ray, CD, vinyl, VHS or audiobook. Tip: use <b>Scan barcode</b> to fill in the details.</p>`,
+      wishlist: `<div class="big">⭐</div><h2>Your wishlist is empty</h2><p>Add something with <b>+</b> and choose <b>Want it (wishlist)</b>.</p>`,
+      loaned: `<div class="big">🤝</div><h2>Nothing is lent out</h2><p>Open an item and fill in <b>Lent out</b> to keep track of who has it.</p>`,
+    }[state.view];
     empty.hidden = false;
   } else if (!list.length) {
     empty.innerHTML = `<h2>Nothing matches</h2><p>Try a different search or filter.</p>`;
@@ -117,35 +206,74 @@ function fillFormatSelect(value) {
   $('#customFormatField').hidden = !custom;
   $('#customFormat').value = custom ? value : '';
 }
+const currentFormat = () => ($('#formatSelect').value === '__other' ? $('#customFormat').value.trim() : $('#formatSelect').value);
 
-function setPhoto(dataUrl) {
-  state.photo = dataUrl || null;
-  $('#photoPreview').hidden = !state.photo;
-  if (state.photo) $('#photoPreview').src = state.photo; else $('#photoPreview').removeAttribute('src');
-  $('#photoPlaceholder').hidden = !!state.photo;
-  $('#photoRemove').hidden = !state.photo;
+function renderPhotos() {
+  const main = state.photos[0] || state.cover;
+  const prev = $('#photoPreview');
+  prev.hidden = !main;
+  if (main) prev.src = main; else prev.removeAttribute('src');
+  $('#photoPlaceholder').hidden = !!main;
+  $('#coverNote').hidden = !(main && !state.photos.length && state.cover);
+  $('#photoStrip').innerHTML = state.photos.map((p, n) => `
+    <div class="ph${n === 0 ? ' main' : ''}" data-n="${n}" role="button" tabindex="0" aria-label="Photo ${n + 1}${n === 0 ? ' (main)' : ', tap to make main'}">
+      <img src="${p}" alt=""><button type="button" class="x" data-remove="${n}" aria-label="Remove photo">×</button>
+    </div>`).join('') +
+    (state.cover && state.photos.length ? `<div class="ph" data-cover="1" title="Cover from the internet"><img src="${esc(state.cover)}" alt=""><button type="button" class="x" data-remove="cover" aria-label="Remove cover">×</button></div>` : '');
 }
 
 function updateCreatorLabel() {
   $('#creatorLabel').textContent = CREATOR_LABEL[form.category.value] || 'Creator';
 }
 
-function openItem(item) {
+function setRadio(name, value) {
+  const r = form.querySelector(`input[name=${name}][value="${value}"]`);
+  if (r) r.checked = true;
+}
+
+function checkDuplicatesLive() {
+  const el = $('#dupWarning');
+  const title = form.title.value.trim();
+  if (!title && !form.barcode.value.trim()) { el.hidden = true; return; }
+  const { exact, similar } = findDuplicates({ id: state.editing?.id, title, format: currentFormat(), barcode: form.barcode.value.trim() });
+  const describe = i => `“${esc(i.title)}” (${esc(i.format)}${i.status === 'wishlist' ? ', on your wishlist' : ''})`;
+  if (exact.length) {
+    el.innerHTML = `⚠️ You already have ${exact.map(describe).join(', ')}.`;
+    el.hidden = false;
+  } else if (similar.length) {
+    el.innerHTML = `ℹ️ You also have ${similar.map(describe).join(', ')}.`;
+    el.hidden = false;
+  } else el.hidden = true;
+}
+
+function openItem(item, prefill = null) {
   state.editing = item || null;
   form.reset();
   $('#formError').hidden = true;
+  $('#onlineResults').hidden = true;
   $('#itemDialogTitle').textContent = item ? 'Edit item' : 'Add item';
   $('#deleteBtn').hidden = !item;
-  const category = item?.category || (state.category !== 'All' ? state.category : 'Movies');
-  form.querySelector(`input[name=category][value="${category}"]`).checked = true;
-  const defaultFormat = { Movies: 'DVD', Music: 'CD', Audiobooks: 'CD' }[category];
-  fillFormatSelect(item?.format || defaultFormat);
-  form.title.value = item?.title || '';
-  form.creator.value = item?.creator || '';
-  form.year.value = item?.year || '';
-  form.notes.value = item?.notes || '';
-  setPhoto(item?.photo);
+  const src = item || prefill || {};
+  const category = src.category || (state.category !== 'All' ? state.category : 'Movies');
+  setRadio('category', category);
+  setRadio('status', src.status || (state.view === 'wishlist' ? 'wishlist' : 'owned'));
+  fillFormatSelect(src.format || { Movies: 'DVD', Music: 'CD', Audiobooks: 'CD' }[category]);
+  form.title.value = src.title || '';
+  form.creator.value = src.creator || '';
+  form.year.value = src.year || '';
+  form.notes.value = src.notes || '';
+  DETAIL_FIELDS.forEach(f => { form[f].value = src[f] ?? ''; });
+  $('#moreDetails').open = DETAIL_FIELDS.slice(0, 6).some(f => src[f]);
+  $('#loanDetails').open = !!src.loaned_to;
+  state.photos = [...(src.photos || [])];
+  state.cover = src.cover || null;
+  renderPhotos();
+  if (state.cover?.startsWith('http')) {
+    const url = state.cover;
+    coverToDataURL(url).then(d => { if (d && state.cover === url) { state.cover = d; renderPhotos(); } });
+  }
   updateCreatorLabel();
+  checkDuplicatesLive();
   dlg.showModal();
   dlg.querySelector('.sheet-body').scrollTop = 0;
 }
@@ -153,10 +281,15 @@ function openItem(item) {
 async function saveItem(e) {
   e.preventDefault();
   const title = form.title.value.trim();
-  const format = $('#formatSelect').value === '__other' ? $('#customFormat').value.trim() : $('#formatSelect').value;
+  const format = currentFormat();
   const err = $('#formError');
   if (!title) { err.textContent = 'Please enter a title.'; err.hidden = false; form.title.focus(); return; }
   if (!format) { err.textContent = 'Please enter the format name.'; err.hidden = false; $('#customFormat').focus(); return; }
+  const barcode = form.barcode.value.replace(/\s/g, '');
+  const { exact } = findDuplicates({ id: state.editing?.id, title, format, barcode });
+  if (exact.length && !state.editing &&
+      !confirm(`You already have “${exact[0].title}” (${exact[0].format}).\n\nSave this as another copy anyway?`)) return;
+
   const year = parseInt(form.year.value, 10);
   const now = new Date().toISOString();
   const item = {
@@ -165,16 +298,23 @@ async function saveItem(e) {
     creator: form.creator.value.trim(),
     year: Number.isFinite(year) ? year : null,
     category: form.category.value,
+    status: form.status.value,
     format,
-    photo: state.photo,
+    photos: state.photos.slice(0, MAX_PHOTOS),
+    photo: state.photos[0] || null,
+    cover: state.cover,
     notes: form.notes.value.trim(),
     deleted: false,
     updated_at: now,
     dirty: true,
   };
+  DETAIL_FIELDS.forEach(f => { item[f] = form[f].value.trim() || null; });
+  item.barcode = barcode || null;
+  if (item.loaned_to && !item.loaned_date) item.loaned_date = today();
+  if (!item.loaned_to) item.loaned_date = null;
   await db.putItem(item);
   dlg.close();
-  toast(state.editing ? 'Saved' : `Added “${title}”`);
+  toast(state.editing ? 'Saved' : item.status === 'wishlist' ? `Added “${title}” to your wishlist` : `Added “${title}”`);
   await load();
   scheduleSync();
 }
@@ -182,19 +322,179 @@ async function saveItem(e) {
 async function deleteItem() {
   const item = state.editing;
   if (!item || !confirm(`Delete “${item.title}”? This can't be undone.`)) return;
-  await db.putItem({ ...item, deleted: true, photo: null, updated_at: new Date().toISOString(), dirty: true });
+  await db.putItem({ ...item, deleted: true, photo: null, photos: [], cover: null, updated_at: new Date().toISOString(), dirty: true });
   dlg.close();
   toast('Deleted');
   await load();
   scheduleSync();
 }
 
-async function onPhotoPicked(e) {
-  const file = e.target.files?.[0];
+async function onPhotosPicked(e) {
+  const files = [...(e.target.files || [])];
   e.target.value = '';
-  if (!file) return;
-  try { setPhoto(await resizeImage(file)); }
-  catch (err) { toast(err.message); }
+  for (const file of files) {
+    if (state.photos.length >= MAX_PHOTOS) { toast(`Up to ${MAX_PHOTOS} photos per item`); break; }
+    try { state.photos.push(await resizeImage(file, state.photos.length ? 900 : 1200, state.photos.length ? 0.72 : 0.78)); }
+    catch (err) { toast(err.message); }
+  }
+  renderPhotos();
+}
+
+function onPhotoStripClick(e) {
+  const rm = e.target.closest('[data-remove]');
+  if (rm) {
+    if (rm.dataset.remove === 'cover') state.cover = null;
+    else state.photos.splice(+rm.dataset.remove, 1);
+    return renderPhotos();
+  }
+  const ph = e.target.closest('.ph[data-n]');
+  if (ph && +ph.dataset.n > 0) {
+    const [p] = state.photos.splice(+ph.dataset.n, 1);
+    state.photos.unshift(p);
+    renderPhotos();
+  }
+}
+
+// Fill the form from an online result. Only empty fields are filled unless overwrite is true.
+async function applyResult(r, overwrite = false) {
+  const set = (input, value) => { if (value != null && value !== '' && (overwrite || !input.value)) input.value = value; };
+  set(form.title, r.title);
+  set(form.creator, r.creator);
+  set(form.year, r.year);
+  if (r.barcode) form.barcode.value = r.barcode;
+  if (r.category && (overwrite || !state.editing)) { setRadio('category', r.category); updateCreatorLabel(); }
+  if (r.format && (overwrite || !state.editing)) fillFormatSelect(r.format);
+  if (r.cover) {
+    state.cover = r.cover;
+    renderPhotos();
+    const data = await coverToDataURL(r.cover);
+    if (data && state.cover === r.cover) { state.cover = data; renderPhotos(); }
+  }
+  checkDuplicatesLive();
+}
+
+async function findDetails() {
+  const q = form.title.value.trim();
+  const box = $('#onlineResults');
+  if (!q) { toast('Type a title first'); form.title.focus(); return; }
+  if (!navigator.onLine) { toast('You are offline. Finding details needs internet.'); return; }
+  box.hidden = false;
+  box.innerHTML = '<p class="muted">Searching…</p>';
+  const results = await searchOnline(q, form.category.value);
+  if (!results.length) { box.innerHTML = '<p class="muted">Nothing found online. Check the spelling, or fill the details in yourself.</p>'; return; }
+  box.innerHTML = results.map((r, n) => `
+    <button type="button" class="result" data-n="${n}">
+      ${r.cover ? `<img src="${esc(r.cover)}" alt="" loading="lazy">` : '<span class="noimg">?</span>'}
+      <span><b>${esc(r.title)}</b><small>${esc([r.creator, r.year, r.source].filter(Boolean).join(' · '))}</small></span>
+    </button>`).join('') + '<p class="muted small">Tap the right one to fill in the details.</p>';
+  box.onclick = async e => {
+    const b = e.target.closest('.result'); if (!b) return;
+    box.hidden = true;
+    await applyResult(results[+b.dataset.n], true);
+    toast('Details filled in');
+  };
+}
+
+async function scanInForm() {
+  const r = await openScanner({ photo: false, title: 'Scan barcode' });
+  if (!r || r.type !== 'barcode') return;
+  form.barcode.value = r.code;
+  $('#moreDetails').open = true;
+  checkDuplicatesLive();
+  if (!navigator.onLine) { toast(`Barcode ${r.code} saved. You're offline, so type the title yourself.`, 4000); return; }
+  toast('Looking up the barcode…', 8000);
+  const found = await lookupBarcode(r.code);
+  if (found) { await applyResult(found); toast(`Found: ${found.title}`); }
+  else toast(`Barcode ${r.code} saved, but no details were found online. Type the title and try "Find details".`, 5000);
+}
+
+// ---------- "Do I already have it?" ----------
+const matchDlg = $('#matchDialog');
+const matchBody = $('#matchBody');
+
+function matchListHTML(list) {
+  return `<div class="match-list">${list.map(({ item, score }) => `
+    <button type="button" class="match" data-id="${esc(item.id)}">
+      ${thumbHTML(item, '')}
+      <span><b>${esc(item.title)}</b>
+        <small>${esc([item.creator, item.year].filter(Boolean).join(' · '))}</small>
+        <small>${esc(item.format)} · ${item.status === 'wishlist' ? '⭐ On your wishlist' : item.loaned_to ? `Lent to ${esc(item.loaned_to)}` : 'In your collection'}${score && score < 0.8 ? ' · possible match' : ''}</small>
+      </span>
+    </button>`).join('')}</div>`;
+}
+
+function showMatches({ icon, heading, text, list = [], extra = '' }) {
+  matchBody.innerHTML = `<div class="match-head"><div class="big">${icon}</div><h3>${heading}</h3>${text ? `<p>${text}</p>` : ''}</div>${list.length ? matchListHTML(list) : ''}${extra}`;
+  if (!matchDlg.open) matchDlg.showModal();
+}
+
+function addButtons(prefill) {
+  state.prefill = prefill;
+  return `<div class="row"><button type="button" class="btn" data-add="owned">Add to collection</button><button type="button" class="btn ghost" data-add="wishlist">Add to wishlist</button></div>
+    <button type="button" class="btn ghost wide" data-rescan>Scan something else</button>`;
+}
+
+async function checkByCamera() {
+  const r = await openScanner({ photo: true, title: 'Do I already have it?' });
+  if (!r) return;
+  if (r.type === 'barcode') return checkBarcode(r.code);
+  return checkPhoto(r.canvas);
+}
+
+async function checkBarcode(code) {
+  const hits = live().filter(i => i.barcode === code);
+  if (hits.length) {
+    const wish = hits.every(i => i.status === 'wishlist');
+    return showMatches({ icon: wish ? '⭐' : '✅', heading: wish ? "It's on your wishlist" : 'You already have it', list: hits.map(item => ({ item })), extra: '<button type="button" class="btn ghost wide" data-rescan>Scan something else</button>' });
+  }
+  showMatches({ icon: '🔎', heading: 'Checking…', text: `Barcode ${esc(code)} isn't saved on any of your items. Looking it up…` });
+  const found = navigator.onLine ? await lookupBarcode(code) : null;
+  if (!matchDlg.open) return; // closed while looking it up
+  const prefill = found ? { ...found, barcode: code } : { barcode: code };
+  const similar = found ? textMatches(`${found.title} ${found.creator}`).filter(m => m.score >= 0.8) : [];
+  if (similar.length) {
+    return showMatches({ icon: '🤔', heading: 'You may already have it', text: `This barcode is <b>${esc(found.title)}</b>${found.creator ? ` by ${esc(found.creator)}` : ''}. You have:`, list: similar, extra: addButtons(prefill) });
+  }
+  showMatches({
+    icon: '🆕', heading: "You don't have this yet",
+    text: found ? `<b>${esc(found.title)}</b>${found.creator ? ` · ${esc(found.creator)}` : ''}${found.year ? ` · ${found.year}` : ''}`
+      : navigator.onLine ? `Barcode ${esc(code)}: no details found online.` : `Barcode ${esc(code)}. You're offline, so details can't be looked up.`,
+    extra: addButtons(prefill),
+  });
+}
+
+async function checkPhoto(canvas) {
+  const photo = canvasToJpeg(canvas, 1200);
+  showMatches({ icon: '📖', heading: 'Reading the cover…', text: 'This takes a few seconds (longer the first time).', extra: '<div class="progress"><div id="ocrBar"></div></div>' });
+  let text = '';
+  try {
+    text = await readText(canvas, m => {
+      const bar = $('#ocrBar');
+      if (bar && m.status === 'recognizing text') bar.style.width = `${Math.round(m.progress * 100)}%`;
+    });
+  } catch (err) {
+    console.warn(err);
+    return showMatches({ icon: '⚠️', heading: "Couldn't read the photo", text: navigator.onLine ? 'Please try again.' : 'The text reader has to be downloaded once with internet. Try again when you are online.', extra: '<button type="button" class="btn ghost wide" data-rescan>Try again</button>' });
+  }
+  if (!matchDlg.open) return; // closed while reading
+  const matches = textMatches(text);
+  const lines = text.split('\n').map(l => l.trim()).filter(l => /[a-z]{3}/i.test(l));
+  const guess = lines.sort((a, b) => b.replace(/[^a-z]/gi, '').length - a.replace(/[^a-z]/gi, '').length)[0] || '';
+  const prefill = { title: guess.replace(/[^\p{L}\p{N} '&:!?.,-]/gu, '').trim().slice(0, 80), photos: [photo] };
+  const readBox = text.trim() ? `<details class="more"><summary>Text read from the photo</summary><pre class="ocr-text">${esc(text.trim())}</pre></details>` : '';
+  if (matches.length && matches[0].score >= 0.8) {
+    const wish = matches[0].item.status === 'wishlist';
+    return showMatches({ icon: wish ? '⭐' : '✅', heading: wish ? 'Looks like it\'s on your wishlist' : 'Looks like you already have it', list: matches, extra: readBox + '<button type="button" class="btn ghost wide" data-rescan>Scan something else</button>' });
+  }
+  if (matches.length) {
+    return showMatches({ icon: '🤔', heading: 'Possibly one of these', text: 'Tap one to check it. If none is right, you probably don\'t have it.', list: matches, extra: readBox + addButtons(prefill) });
+  }
+  showMatches({
+    icon: text.trim() ? '🆕' : '😕',
+    heading: text.trim() ? 'No match in your collection' : "Couldn't read any text",
+    text: text.trim() ? 'Nothing you own matches the words on this cover.' : 'Try again with the title filling more of the picture and good light, or scan the barcode instead.',
+    extra: readBox + addButtons(prefill),
+  });
 }
 
 // ---------- settings / sync ----------
@@ -228,11 +528,15 @@ async function fillConfigInputs() {
 }
 
 async function refreshSettings() {
-  const items = live();
+  const items = live().filter(owned);
   const byCat = CATEGORIES.map(c => [c, items.filter(i => i.category === c).length]);
   const byFormat = Object.entries(items.reduce((m, i) => (m[i.format] = (m[i.format] || 0) + 1, m), {})).sort((a, b) => b[1] - a[1]);
-  $('#stats').innerHTML = [['Total', items.length], ...byCat, ...byFormat]
-    .map(([k, v]) => `<div class="stat"><b>${v}</b><span>${esc(k)}</span></div>`).join('');
+  const wish = live().length - items.length;
+  const lent = items.filter(i => i.loaned_to).length;
+  const spent = items.reduce((s, i) => s + (parseFloat(String(i.price || '').replace(',', '.')) || 0), 0);
+  $('#stats').innerHTML = [['Owned', items.length], ...byCat, ['Wishlist', wish], ['Lent out', lent], ...byFormat]
+    .map(([k, v]) => `<div class="stat"><b>${v}</b><span>${esc(k)}</span></div>`).join('') +
+    (spent ? `<div class="stat"><b>${spent.toFixed(2)}</b><span>Total paid</span></div>` : '');
 
   const cfg = await sync.getConfig();
   const session = await sync.getSession();
@@ -244,7 +548,7 @@ async function refreshSettings() {
     $('#accountEmail').textContent = session.email || 'your account';
     const last = await db.getMeta('lastSync');
     const pending = state.items.filter(i => i.dirty).length;
-    $('#lastSync').textContent = (lastError ? `Last attempt failed: ${lastError}. ` : '') +
+    $('#lastSync').textContent = (lastError ? `Last attempt failed: ${lastError} ` : '') +
       (last ? `Last synced ${new Date(last).toLocaleString()}.` : 'Not synced yet.') +
       (pending ? ` ${pending} change${pending > 1 ? 's' : ''} waiting to upload.` : '');
   }
@@ -258,6 +562,7 @@ async function refreshSettings() {
     info += ' Tip: install the app to your home screen so the device keeps your data safe.';
   }
   $('#storageInfo').textContent = info;
+  $('#appVersion').textContent = APP_VERSION;
 }
 
 function showAuthError(msg) {
@@ -270,18 +575,40 @@ async function withBusy(btn, fn) {
   try { await fn(); } catch (err) { showAuthError(err.message); } finally { btn.disabled = false; }
 }
 
-async function exportBackup() {
-  const items = (await db.allItems()).filter(i => !i.deleted).map(({ dirty, ...rest }) => rest);
-  const blob = new Blob([JSON.stringify({ app: 'media-shelf', version: 1, exported_at: new Date().toISOString(), items }, null, 1)], { type: 'application/json' });
-  const name = `media-shelf-backup-${new Date().toISOString().slice(0, 10)}.json`;
-  const file = new File([blob], name, { type: 'application/json' });
+async function saveFile(blob, name, title) {
+  const file = new File([blob], name, { type: blob.type });
   if (navigator.canShare?.({ files: [file] }) && /iPhone|iPad|Android/i.test(navigator.userAgent)) {
-    try { await navigator.share({ files: [file], title: 'Media Shelf backup' }); return; } catch (e) { if (e.name === 'AbortError') return; }
+    try { await navigator.share({ files: [file], title }); return; } catch (e) { if (e.name === 'AbortError') return; }
   }
   const a = document.createElement('a');
   a.href = URL.createObjectURL(blob); a.download = name;
   document.body.appendChild(a); a.click(); a.remove();
   setTimeout(() => URL.revokeObjectURL(a.href), 5000);
+}
+
+async function exportBackup() {
+  const items = (await db.allItems()).filter(i => !i.deleted).map(({ dirty, ...rest }) => rest);
+  const blob = new Blob([JSON.stringify({ app: 'media-shelf', version: 2, exported_at: new Date().toISOString(), items }, null, 1)], { type: 'application/json' });
+  await saveFile(blob, `media-shelf-backup-${today()}.json`, 'Media Shelf backup');
+}
+
+async function exportCSV() {
+  const cols = [
+    ['Title', i => i.title], ['Artist / Director / Author', i => i.creator], ['Category', i => i.category], ['Format', i => i.format],
+    ['Year', i => i.year], ['Status', i => (i.status === 'wishlist' ? 'Wishlist' : 'Owned')], ['Barcode', i => i.barcode],
+    ['Edition', i => i.edition], ['Condition', i => i.condition], ['Price paid', i => i.price], ['Date bought', i => i.purchase_date],
+    ['Where kept', i => i.location], ['Lent to', i => i.loaned_to], ['Lent since', i => i.loaned_date], ['Notes', i => i.notes],
+    ['Added', i => (i.created_at || '').slice(0, 10)],
+  ];
+  const cell = (v, header) => {
+    let s = String(v ?? '');
+    if (header === 'Barcode' && /^\d+$/.test(s)) return `="${s}"`; // keep leading zeros in Excel
+    if (/^[=+\-@]/.test(s)) s = "'" + s; // never let a cell act as a formula
+    return `"${s.replace(/"/g, '""')}"`;
+  };
+  const rows = live().sort((a, b) => sortKey(a.title).localeCompare(sortKey(b.title)));
+  const csv = [cols.map(c => cell(c[0])).join(','), ...rows.map(i => cols.map(([h, f]) => cell(f(i), h)).join(','))].join('\r\n');
+  await saveFile(new Blob(['﻿' + csv], { type: 'text/csv' }), `media-shelf-${today()}.csv`, 'Media Shelf spreadsheet');
 }
 
 async function importBackup(e) {
@@ -298,7 +625,7 @@ async function importBackup(e) {
       if (!it?.id || !it.title) continue;
       const local = await db.getItem(it.id);
       if (!local || new Date(it.updated_at) > new Date(local.updated_at)) {
-        updates.push({ ...it, deleted: !!it.deleted, dirty: true });
+        updates.push(normalizeItem({ ...it, deleted: !!it.deleted, dirty: true }));
         added++;
       }
     }
@@ -317,7 +644,6 @@ function applyTheme(theme) {
   const root = document.documentElement;
   if (theme === 'light' || theme === 'dark') { root.dataset.theme = theme; localStorage.setItem('theme', theme); }
   else { delete root.dataset.theme; localStorage.removeItem('theme'); theme = 'auto'; }
-  // Colour of the phone's status bar / browser bar
   const forced = { light: '#f4f2ee', dark: '#14171f' }[theme];
   $('#themeLight').content = forced || '#f4f2ee';
   $('#themeDark').content = forced || '#14171f';
@@ -329,11 +655,16 @@ function applyTheme(theme) {
 function wire() {
   applyTheme(localStorage.getItem('theme'));
   $('#themeChoice').addEventListener('change', e => applyTheme(e.target.value));
+  $('#views').addEventListener('click', e => {
+    const b = e.target.closest('button'); if (!b) return;
+    state.view = b.dataset.view; render();
+  });
   $('#tabs').addEventListener('click', e => {
     const b = e.target.closest('button'); if (!b) return;
     state.category = b.dataset.cat; render();
   });
   $('#search').addEventListener('input', e => { state.query = e.target.value; render(); });
+  $('#scanSearchBtn').addEventListener('click', checkByCamera);
   $('#formatFilter').addEventListener('change', e => { state.format = e.target.value; render(); });
   $('#sort').value = state.sort;
   $('#sort').addEventListener('change', e => { state.sort = e.target.value; localStorage.setItem('sort', state.sort); render(); });
@@ -349,12 +680,28 @@ function wire() {
     const other = e.target.value === '__other';
     $('#customFormatField').hidden = !other;
     if (other) $('#customFormat').focus();
+    checkDuplicatesLive();
   });
-  $('#photoCamera').addEventListener('change', onPhotoPicked);
-  $('#photoLibrary').addEventListener('change', onPhotoPicked);
-  $('#photoRemove').addEventListener('click', () => setPhoto(null));
+  let dupTimer;
+  ['#titleInput', '#barcodeInput', '#customFormat'].forEach(s => $(s).addEventListener('input', () => { clearTimeout(dupTimer); dupTimer = setTimeout(checkDuplicatesLive, 250); }));
+  $('#titleInput').addEventListener('keydown', e => { if (e.key === 'Enter') { e.preventDefault(); findDetails(); } });
+  $('#findDetailsBtn').addEventListener('click', findDetails);
+  $('#formScanBtn').addEventListener('click', scanInForm);
+  $('#photoCamera').addEventListener('change', onPhotosPicked);
+  $('#photoLibrary').addEventListener('change', onPhotosPicked);
+  $('#photoStrip').addEventListener('click', onPhotoStripClick);
+  $('#loanedTo').addEventListener('input', () => { if ($('#loanedTo').value && !$('#loanedDate').value) $('#loanedDate').value = today(); });
+  $('#returnedBtn').addEventListener('click', () => { $('#loanedTo').value = ''; $('#loanedDate').value = ''; toast('Marked as returned. Tap Save to keep it.'); });
   $('#deleteBtn').addEventListener('click', deleteItem);
   document.querySelectorAll('[data-close]').forEach(b => b.addEventListener('click', () => b.closest('dialog').close()));
+
+  matchBody.addEventListener('click', e => {
+    const m = e.target.closest('.match');
+    if (m) { matchDlg.close(); openItem(state.items.find(i => i.id === m.dataset.id)); return; }
+    const add = e.target.closest('[data-add]');
+    if (add) { matchDlg.close(); openItem(null, { ...state.prefill, status: add.dataset.add }); return; }
+    if (e.target.closest('[data-rescan]')) { matchDlg.close(); checkByCamera(); }
+  });
 
   $('#settingsBtn').addEventListener('click', async () => {
     state.editConfig = false; showAuthError('');
@@ -397,6 +744,7 @@ function wire() {
     await load(); refreshSettings();
   });
   $('#exportBtn').addEventListener('click', exportBackup);
+  $('#csvBtn').addEventListener('click', exportCSV);
   $('#importFile').addEventListener('change', importBackup);
 
   window.addEventListener('online', () => scheduleSync(500));
@@ -410,6 +758,15 @@ async function init() {
   await load();
   navigator.storage?.persist?.().catch(() => {});
   if ('serviceWorker' in navigator && location.protocol !== 'file:') {
+    // When a new version of the app is published, switch to it straight away
+    // (unless a form is open, so nothing being typed is lost).
+    const hadController = !!navigator.serviceWorker.controller;
+    let reloading = false;
+    navigator.serviceWorker.addEventListener('controllerchange', () => {
+      if (!hadController || reloading || document.querySelector('dialog[open]')) return;
+      reloading = true;
+      location.reload();
+    });
     navigator.serviceWorker.register('sw.js').catch(err => console.warn('Offline cache not available', err));
   }
   const cfg = await sync.getConfig();
