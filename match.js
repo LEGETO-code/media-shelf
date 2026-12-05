@@ -13,7 +13,7 @@ function loadJsfeat() {
   return jsfeatReady;
 }
 
-const FEATURE_VERSION = 1;
+export const FEATURE_VERSION = 1;
 const MAX_SIDE = 640;          // images are reduced to this size before analysis
 const LEVELS = [1, 0.75, 0.55, 0.4]; // several sizes, so a cover can be matched near or far away
 const PER_LEVEL = { query: 260, ref: 150 }; // strongest corners kept per size
@@ -51,6 +51,15 @@ function grayFrom(source) {
   return img;
 }
 
+// Corner slots for the detector, made once and reused (making them for every picture was slow).
+// A corner must be stronger than all 8 neighbours, so at most a quarter of the pixels can be one.
+const pool = [];
+function cornerPool(J, w, h) {
+  const need = ((w + 1) >> 1) * ((h + 1) >> 1);
+  while (pool.length < need) pool.push(new J.keypoint_t(0, 0, 0, 0, -1));
+  return pool;
+}
+
 /** Extract features from an image/canvas. Returns { v, n, desc: Uint8Array, pts: Float32Array } */
 export async function extractFeatures(source, kind = 'ref') {
   const perLevel = PER_LEVEL[kind] || PER_LEVEL.ref;
@@ -65,8 +74,7 @@ export async function extractFeatures(source, kind = 'ref') {
     if (f === 1) base.copy_to(lvl); else J.imgproc.resample(base, lvl, w, h);
     const blur = new J.matrix_t(w, h, J.U8_t | J.C1_t);
     J.imgproc.gaussian_blur(lvl, blur, 5, 0);
-    const max = w * h;
-    const corners = []; for (let i = 0; i < max; i++) corners.push(new J.keypoint_t(0, 0, 0, 0, -1));
+    const corners = cornerPool(J, w, h);
     J.yape06.laplacian_threshold = 30; J.yape06.min_eigen_value_threshold = 25;
     let count = J.yape06.detect(lvl, corners, 17);
     const found = corners.slice(0, count).sort((a, b) => b.score - a.score).slice(0, perLevel);

@@ -2,9 +2,9 @@ import * as db from './db.js';
 import * as sync from './sync.js';
 import { searchOnline, lookupBarcode, coverToDataURL } from './lookup.js';
 import { openScanner, readText } from './scanner.js';
-import { extractFeatures, featuresUpToDate, findMatches, STRONG } from './match.js';
+import { extractFeatures, featuresUpToDate, findMatches, STRONG, FEATURE_VERSION } from './match.js';
 
-const APP_VERSION = '2.4.1';
+const APP_VERSION = '2.4.2';
 const CATEGORIES = ['Movies', 'Music', 'Audiobooks'];
 // The stored value stays "Movies" so older copies of the app and synced data keep working; it is shown as "Film & TV".
 const CATEGORY_LABEL = { Movies: 'Film & TV', Music: 'Music', Audiobooks: 'Audiobooks' };
@@ -20,7 +20,10 @@ const FILM_FIELDS = [...Object.keys(FILM_LABELS), 'collection'];
 const GENRES = ['Pop', 'Rock & Indie', 'Soul, Funk & R&B', 'Jazz & Swing', 'Classical & Choral', 'Easy Listening',
   'Folk & Country', 'Christmas', 'Soundtracks & Other'];
 const FORMATS = ['DVD', 'Blu-ray', '4K UHD Blu-ray', 'VHS', 'LaserDisc', 'CD', 'Vinyl', 'Cassette', 'MiniDisc', 'MP3 CD'];
-const CREATOR_LABEL = { Movies: 'Director', Music: 'Artist', Audiobooks: 'Author / Narrator' };
+const VIDEO_FORMATS = ['DVD', 'Blu-ray', '4K UHD Blu-ray', 'VHS', 'LaserDisc'];
+const AUDIO_FORMATS = ['CD', 'Vinyl', 'Cassette', 'MiniDisc', 'MP3 CD'];
+const DEFAULT_FORMAT = { Movies: 'DVD', Music: 'CD', Audiobooks: 'CD' };
+const CREATOR_LABEL ={ Movies: 'Director', Music: 'Artist', Audiobooks: 'Author / Narrator' };
 const FORMAT_ICON = { DVD: '📀', 'Blu-ray': '📀', '4K UHD Blu-ray': '📀', LaserDisc: '📀', CD: '💿', 'MP3 CD': '💿', MiniDisc: '💽', VHS: '📼', Cassette: '📼', Vinyl: '🎶' };
 const CATEGORY_ICON = { Movies: '🎬', Music: '🎵', Audiobooks: '🎧' };
 const MAX_PHOTOS = 4;
@@ -156,18 +159,29 @@ async function loadImage(src) {
   return img;
 }
 
-async function featureFor(item, n, src) {
-  const key = `${item.id}:${n}`, sig = imgSig(src);
+// A picture that couldn't be analysed (e.g. a site that doesn't share its covers) is tried again after a week.
+const RETRY_FAILED = 7 * 24 * 3600 * 1000;
+const fresh = (rec, sig) => rec && rec.sig === sig && featuresUpToDate(rec) && !(rec.failed && Date.now() - rec.failed > RETRY_FAILED);
+
+async function cachedFeature(key) {
   let rec = featureCache.get(key);
   if (!rec) { rec = await db.getFeature(key); if (rec) featureCache.set(key, rec); }
-  if (rec && rec.sig === sig && featuresUpToDate(rec)) return rec;
+  return rec;
+}
+
+async function featureFor(item, n, src) {
+  const key = `${item.id}:${n}`, sig = imgSig(src);
+  let rec = await cachedFeature(key);
+  if (fresh(rec, sig)) return rec;
+  if (!src.startsWith('data:') && !navigator.onLine) return null; // try again when online
   try {
-    const f = await extractFeatures(await loadImage(src), 'ref');
-    rec = { key, item: item.id, sig, ...f };
-    featureCache.set(key, rec);
-    await db.putFeature(rec);
-    return rec;
-  } catch { return null; } // e.g. an internet cover that can't be analysed
+    rec = { key, item: item.id, sig, ...(await extractFeatures(await loadImage(src), 'ref')) };
+  } catch {
+    rec = { key, item: item.id, sig, v: FEATURE_VERSION, n: 0, desc: new Uint8Array(0), pts: new Float32Array(0), failed: Date.now() };
+  }
+  featureCache.set(key, rec);
+  await db.putFeature(rec).catch(() => {});
+  return rec;
 }
 
 async function buildIndex(onProgress) {
@@ -194,10 +208,10 @@ async function warmFeatures() {
       const imgs = refImages(item);
       for (let n = 0; n < imgs.length; n++) {
         if (document.visibilityState !== 'visible' || document.querySelector('#scanDialog[open]')) return;
-        const key = `${item.id}:${n}`, cached = featureCache.get(key) || await db.getFeature(key);
-        if (cached && cached.sig === imgSig(imgs[n]) && featuresUpToDate(cached)) { featureCache.set(key, cached); continue; }
+        if (fresh(await cachedFeature(`${item.id}:${n}`), imgSig(imgs[n]))) continue;
+        // Wait for a quiet moment, so scrolling and typing stay smooth.
+        await new Promise(r => (window.requestIdleCallback ? requestIdleCallback(r, { timeout: 3000 }) : setTimeout(r, 200)));
         await featureFor(item, n, imgs[n]);
-        await new Promise(r => setTimeout(r, 150));
       }
     }
     const valid = new Set(live().flatMap(i => refImages(i).map((_, n) => `${i.id}:${n}`)));
@@ -218,15 +232,34 @@ function inView(i) {
   return owned(i);
 }
 
+// Search ignores accents, punctuation and word order: "spider man", "spiderman" and "Spider-Man" all match.
+const searchKey = s => norm(s).replace(/&/g, ' and ').replace(/[^\p{L}\p{N}]+/gu, ' ').trim();
+const searchCache = new WeakMap(); // items are replaced on every change, so this never goes stale
+function searchText(i) {
+  let t = searchCache.get(i);
+  if (!t) {
+    const s = searchKey([i.title, i.creator, i.format, i.year, i.notes, i.barcode, i.edition, i.location, i.loaned_to,
+      i.collection, i.media_type, i.style, i.audience, i.genre, i.subgenre].filter(v => v != null).join(' '));
+    t = { words: s, compact: s.replace(/ /g, '') };
+    searchCache.set(i, t);
+  }
+  return t;
+}
+function matchesQuery(i, q) {
+  const t = searchText(i);
+  return q.words.every(w => t.words.includes(w)) || t.compact.includes(q.compact);
+}
+
 function filtered() {
-  const q = norm(state.query.trim());
+  const key = searchKey(state.query);
+  const q = key && { words: key.split(' '), compact: key.replace(/ /g, '') };
   const list = live().filter(i => inView(i) &&
     (state.category === 'All' || i.category === state.category) &&
     (!state.format || i.format === state.format) &&
     Object.entries(state.labels).every(([f, v]) => !v || i[f] === v) &&
     (!state.inSet || !!i.collection) &&
     (!state.genre || i.genre === state.genre) &&
-    (!q || norm(`${i.title} ${i.creator} ${i.format} ${i.year ?? ''} ${i.notes} ${i.barcode ?? ''} ${i.edition ?? ''} ${i.location ?? ''} ${i.loaned_to ?? ''} ${i.collection ?? ''} ${i.media_type ?? ''} ${i.style ?? ''} ${i.audience ?? ''} ${i.genre ?? ''} ${i.subgenre ?? ''}`).includes(q)));
+    (!q || matchesQuery(i, q)));
   const byTitle = (a, b) => byKey(a.title, b.title);
   // Box sets & collections view: each set together (A–Z), its films in release order.
   if (state.inSet) return list.sort((a, b) => byKey(a.collection, b.collection) ||
@@ -243,7 +276,7 @@ function filtered() {
 
 function thumbHTML(i, cls = 'thumb') {
   const img = imageOf(i);
-  return img ? `<img class="${cls}" src="${esc(img)}" alt="" loading="lazy">`
+  return img ? `<img class="${cls}" src="${esc(img)}" alt="" loading="lazy" decoding="async">`
     : `<div class="${cls} placeholder noimg" aria-hidden="true">${FORMAT_ICON[i.format] || CATEGORY_ICON[i.category] || '💿'}</div>`;
 }
 
@@ -257,7 +290,7 @@ function renderGenreFilters(viewItems) {
   box.hidden = !used.length;
   box.setAttribute('aria-label', `${catLabel(state.category)} filters`);
   box.innerHTML = used.length ? `<div class="chip-group" role="group" aria-label="Genre">${used.map(g => {
-    const n = inCat.filter(i => i.genre === g).length;
+    const n = inCat.filter(i => i.genre === g && (!state.format || i.format === state.format)).length;
     return `<button type="button" class="chip genre${state.genre === g ? ' active' : ''}" data-genre="${esc(g)}" aria-pressed="${state.genre === g}">${esc(g)} <span class="count">${n}</span></button>`;
   }).join('')}</div>` : '';
 }
@@ -280,7 +313,7 @@ function renderLabelFilters(viewItems) {
     state.labels = { media_type: '', style: '', audience: '' }; state.inSet = false;
   } else {
     // Count what each chip would show, given the other chips already chosen.
-    const countFor = (field, value) => films.filter(i => i[field] === value &&
+    const countFor = (field, value) => films.filter(i => i[field] === value && (!state.format || i.format === state.format) &&
       Object.entries(state.labels).every(([f, v]) => f === field || !v || i[f] === v)).length;
     box.innerHTML = Object.entries(FILM_LABELS).map(([field, { name, options }]) => {
       const chips = options.map(o => [o, countFor(field, o)]).filter(([o, n]) => n || state.labels[field] === o);
@@ -289,7 +322,7 @@ function renderLabelFilters(viewItems) {
     }).join('');
   }
   // "Box sets & collections": show only films that belong to one, grouped by set.
-  const inSets = films.filter(i => i.collection && Object.entries(state.labels).every(([f, v]) => !v || i[f] === v)).length;
+  const inSets = films.filter(i => i.collection && (!state.format || i.format === state.format) && Object.entries(state.labels).every(([f, v]) => !v || i[f] === v)).length;
   if (show && (inSets || state.inSet)) {
     box.insertAdjacentHTML('beforeend', `<div class="chip-group"><button type="button" class="chip${state.inSet ? ' active' : ''}" data-toggle="inSet" aria-pressed="${!!state.inSet}">Box sets &amp; collections <span class="count">${inSets}</span></button></div>`);
   } else if (!inSets) state.inSet = false;
@@ -310,7 +343,9 @@ function render() {
     b.querySelector('.count').textContent = n || '';
     b.classList.toggle('active', cat === state.category);
   });
-  const formats = [...new Set(viewItems.map(i => i.format).filter(Boolean))].sort();
+  // Only the formats found in this category (no "CD" under Film & TV).
+  const formats = [...new Set(viewItems.filter(i => state.category === 'All' || i.category === state.category)
+    .map(i => i.format).filter(Boolean))].sort((a, b) => a.localeCompare(b));
   if (state.format && !formats.includes(state.format)) state.format = '';
   $('#formatFilter').innerHTML = '<option value="">All formats</option>' + formats.map(f => `<option${f === state.format ? ' selected' : ''}>${esc(f)}</option>`).join('');
   renderLabelFilters(viewItems);
@@ -448,7 +483,7 @@ function openItem(item, prefill = null) {
   const category = src.category || (state.category !== 'All' ? state.category : 'Movies');
   setRadio('category', category);
   setRadio('status', src.status || (state.view === 'wishlist' ? 'wishlist' : 'owned'));
-  fillFormatSelect(src.format || { Movies: 'DVD', Music: 'CD', Audiobooks: 'CD' }[category]);
+  fillFormatSelect(src.format || DEFAULT_FORMAT[category]);
   form.title.value = src.title || '';
   form.creator.value = src.creator || '';
   form.year.value = src.year || '';
@@ -514,7 +549,21 @@ async function saveItem(e) {
   dlg.close();
   toast(state.editing ? 'Saved' : item.status === 'wishlist' ? `Added “${title}” to your wishlist` : `Added “${title}”`);
   await load();
+  if (!state.editing) showItem(item);
   scheduleSync();
+}
+
+// After adding: if the new item is hidden by the tab, filters or search, switch to where it is, then scroll to it.
+function showItem(item) {
+  if (!filtered().some(i => i.id === item.id)) {
+    Object.assign(state, {
+      view: item.status === 'wishlist' ? 'wishlist' : 'owned', category: item.category, format: '', genre: '', inSet: false, query: '',
+      labels: { media_type: '', style: '', audience: '' },
+    });
+    $('#search').value = '';
+    render();
+  }
+  document.querySelector(`#grid .item[data-id="${CSS.escape(item.id)}"]`)?.scrollIntoView({ block: 'center' });
 }
 
 async function deleteItem() {
@@ -853,20 +902,24 @@ async function importBackup(e) {
     const data = JSON.parse(await file.text());
     const incoming = Array.isArray(data) ? data : data.items;
     if (!Array.isArray(incoming)) throw new Error('This is not a Media Shelf backup file.');
-    let added = 0;
+    let added = 0, removed = 0;
     const updates = [];
+    const existing = new Map((await db.allItems()).map(i => [i.id, i])); // one read, instead of one per item
+    const stamp = new Date().toISOString();
     for (const it of incoming) {
       if (!it?.id || !it.title) continue;
-      const local = await db.getItem(it.id);
+      const local = existing.get(it.id);
       if (!local || new Date(it.updated_at) > new Date(local.updated_at)) {
-        updates.push(normalizeItem({ ...it, deleted: !!it.deleted, dirty: true }));
-        added++;
+        updates.push(normalizeItem({ ...it, updated_at: it.updated_at || stamp, deleted: !!it.deleted, dirty: true }));
+        if (!it.deleted) added++;
+        else if (local && !local.deleted) removed++;
       }
     }
     await db.putItems(updates);
     await load();
     refreshSettings();
-    toast(`Imported ${added} item${added === 1 ? '' : 's'}`);
+    const plural = n => `${n} item${n === 1 ? '' : 's'}`;
+    toast(`Imported ${plural(added)}${removed ? `, removed ${plural(removed)}` : ''}`);
     scheduleSync(100);
   } catch (err) {
     toast(err.message.includes('JSON') ? 'That file could not be read.' : err.message);
@@ -897,7 +950,12 @@ function wire() {
     const b = e.target.closest('button'); if (!b) return;
     state.category = b.dataset.cat; render();
   });
-  $('#search').addEventListener('input', e => { state.query = e.target.value; render(); });
+  // Wait for a short pause in typing before redrawing, so typing stays smooth on phones.
+  let searchTimer;
+  $('#search').addEventListener('input', e => {
+    clearTimeout(searchTimer);
+    searchTimer = setTimeout(() => { state.query = e.target.value; render(); }, e.target.value ? 120 : 0);
+  });
   $('#scanSearchBtn').addEventListener('click', checkByCamera);
   $('#formatFilter').addEventListener('change', e => { state.format = e.target.value; render(); });
   $('#labelFilters').addEventListener('click', e => {
@@ -918,7 +976,12 @@ function wire() {
   $('#addBtn').addEventListener('click', () => openItem(null));
 
   form.addEventListener('submit', saveItem);
-  $('#categoryField').addEventListener('change', updateCreatorLabel);
+  $('#categoryField').addEventListener('change', () => {
+    // A disc format that doesn't fit the new category (a "DVD" album) switches to the usual one.
+    const film = form.category.value === 'Movies', fmt = currentFormat();
+    if (film ? AUDIO_FORMATS.includes(fmt) : VIDEO_FORMATS.includes(fmt)) { fillFormatSelect(DEFAULT_FORMAT[form.category.value]); checkDuplicatesLive(); }
+    updateCreatorLabel();
+  });
   $('#formatSelect').addEventListener('change', e => {
     const other = e.target.value === '__other';
     $('#customFormatField').hidden = !other;

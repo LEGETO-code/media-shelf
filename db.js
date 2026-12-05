@@ -13,17 +13,35 @@ function open() {
         if (!db.objectStoreNames.contains('meta')) db.createObjectStore('meta');
         if (!db.objectStoreNames.contains('features')) db.createObjectStore('features', { keyPath: 'key' });
       };
-      req.onsuccess = () => { const db = req.result; db.onversionchange = () => db.close(); resolve(db); };
-      req.onerror = () => reject(req.error);
+      req.onsuccess = () => {
+        const db = req.result;
+        // If the browser closes the connection (newer version in another tab, or the phone
+        // suspended the app), open a fresh one next time instead of failing.
+        db.onversionchange = () => { db.close(); dbPromise = null; };
+        db.onclose = () => { dbPromise = null; };
+        resolve(db);
+      };
+      req.onerror = () => { dbPromise = null; reject(req.error); };
+      req.onblocked = () => console.warn('Storage upgrade is waiting for another open tab to close');
     });
   }
   return dbPromise;
 }
 
+// Start a transaction; if the connection was lost meanwhile, reconnect once and try again.
+async function transaction(storeName, mode) {
+  try {
+    return (await open()).transaction(storeName, mode);
+  } catch (err) {
+    if (err?.name !== 'InvalidStateError') throw err;
+    dbPromise = null;
+    return (await open()).transaction(storeName, mode);
+  }
+}
+
 async function run(storeName, mode, fn) {
-  const db = await open();
+  const tx = await transaction(storeName, mode);
   return new Promise((resolve, reject) => {
-    const tx = db.transaction(storeName, mode);
     const store = tx.objectStore(storeName);
     let result;
     const req = fn(store);
@@ -40,13 +58,14 @@ export const putItem = item => run('items', 'readwrite', s => s.put(item));
 export const clearItems = () => run('items', 'readwrite', s => s.clear());
 
 export async function putItems(items) {
-  const db = await open();
+  if (!items.length) return;
+  const tx = await transaction('items', 'readwrite');
   return new Promise((resolve, reject) => {
-    const tx = db.transaction('items', 'readwrite');
     const store = tx.objectStore('items');
     items.forEach(i => store.put(i));
     tx.oncomplete = () => resolve();
     tx.onerror = () => reject(tx.error);
+    tx.onabort = () => reject(tx.error || new Error('Saving was interrupted. Please try again.'));
   });
 }
 
