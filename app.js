@@ -4,7 +4,7 @@ import { searchOnline, lookupBarcode, coverToDataURL } from './lookup.js';
 import { openScanner, readText } from './scanner.js';
 import { extractFeatures, featuresUpToDate, findMatches, STRONG } from './match.js';
 
-const APP_VERSION = '2.2.1';
+const APP_VERSION = '2.3';
 const CATEGORIES = ['Movies', 'Music', 'Audiobooks'];
 // The stored value stays "Movies" so older copies of the app and synced data keep working; it is shown as "Film & TV".
 const CATEGORY_LABEL = { Movies: 'Film & TV', Music: 'Music', Audiobooks: 'Audiobooks' };
@@ -260,9 +260,12 @@ function renderLabelFilters(viewItems) {
   }
   const collections = [...new Set(films.map(i => i.collection).filter(Boolean))].sort((a, b) => sortKey(a).localeCompare(sortKey(b)));
   if (state.collection && !collections.includes(state.collection)) state.collection = '';
-  const sel = $('#collectionFilter');
-  sel.hidden = !show || !collections.length;
-  sel.innerHTML = `<option value="">All collections</option>` + collections.map(c => `<option${c === state.collection ? ' selected' : ''}>${esc(c)}</option>`).join('');
+  // The collection picker sits at the end of the chips, styled like one.
+  if (show && collections.length) {
+    box.insertAdjacentHTML('beforeend', `<div class="chip-group"><select id="collectionFilter" class="chip chip-select${state.collection ? ' active' : ''}" aria-label="Collection">
+      <option value="">Collection</option>${collections.map(c => `<option${c === state.collection ? ' selected' : ''}>${esc(c)}</option>`).join('')}
+    </select></div>`);
+  }
   $('#datalistCollections').innerHTML = [...new Set(live().map(i => i.collection).filter(Boolean))].sort().map(c => `<option value="${esc(c)}">`).join('');
 }
 
@@ -286,13 +289,14 @@ function render() {
   renderLabelFilters(viewItems);
 
   const list = filtered();
-  $('#grid').innerHTML = list.map(i => `
+  const grouped = state.sort === 'collection' && list.some(i => i.collection);
+  const card = i => `
     <button class="item" type="button" data-id="${esc(i.id)}">
       ${thumbHTML(i)}
       <div class="info">
         <div class="title">${esc(i.title)}</div>
         <div class="creator">${esc([i.creator, i.year].filter(Boolean).join(' · ')) || '&nbsp;'}</div>
-        ${i.collection ? `<div class="collection">${esc(i.collection)}</div>` : ''}
+        ${i.collection && !grouped ? `<div class="collection">${esc(i.collection)}</div>` : ''}
         <div class="tags">
           <span class="tag">${esc(i.format || '—')}</span>
           ${i.category === 'Movies' && (i.media_type || i.style || i.audience)
@@ -302,7 +306,22 @@ function render() {
           ${i.loaned_to && owned(i) ? `<span class="tag loan">Lent to ${esc(i.loaned_to)}</span>` : ''}
         </div>
       </div>
-    </button>`).join('');
+    </button>`;
+  if (grouped) {
+    // Box sets under their own heading (the list is already sorted by collection), then everything else.
+    const groups = [];
+    for (const i of list) {
+      const name = i.collection || '';
+      if (!groups.length || groups[groups.length - 1].name !== name) groups.push({ name, items: [] });
+      groups[groups.length - 1].items.push(i);
+    }
+    const count = n => `${n} ${n === 1 ? 'item' : list.every(i => i.category === 'Movies') ? (n === 1 ? 'film' : 'films') : 'items'}`;
+    $('#grid').innerHTML = groups.map(g => `
+      <h3 class="group-head${g.name ? '' : ' loose'}">${g.name ? esc(g.name) : 'Not in a box set'} <span>· ${count(g.items.length)}</span></h3>
+      ${g.items.map(card).join('')}`).join('');
+  } else {
+    $('#grid').innerHTML = list.map(card).join('');
+  }
 
   const empty = $('#empty');
   if (!viewItems.length) {
@@ -846,7 +865,9 @@ function wire() {
   $('#search').addEventListener('input', e => { state.query = e.target.value; render(); });
   $('#scanSearchBtn').addEventListener('click', checkByCamera);
   $('#formatFilter').addEventListener('change', e => { state.format = e.target.value; render(); });
-  $('#collectionFilter').addEventListener('change', e => { state.collection = e.target.value; render(); });
+  $('#labelFilters').addEventListener('change', e => {
+    if (e.target.id === 'collectionFilter') { state.collection = e.target.value; render(); }
+  });
   $('#labelFilters').addEventListener('click', e => {
     const c = e.target.closest('.chip'); if (!c) return;
     const f = c.dataset.field;
