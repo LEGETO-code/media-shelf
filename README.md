@@ -16,7 +16,7 @@ A free app for cataloguing your physical media (DVD, Blu-ray, 4K UHD, VHS, Laser
 | `db.js` | On-device storage |
 | `sync.js` | Sync with Supabase |
 | `config.js` | Your Supabase details (fill in once) |
-| `sw.js`, `manifest.webmanifest`, `icons/` | Make it installable and usable offline |
+| `sw.js`, `manifest.webmanifest`, `icon*.png`, `icon.svg`, `apple-touch-icon.png` | Make it installable and usable offline |
 | `supabase-setup.sql` | Creates the sync database table (run once) |
 
 ## Setup (one time, about 15 minutes)
@@ -31,7 +31,7 @@ The free plan pauses a project after about a week with no use at all. Nothing is
 
 ### 2. Put the app online (GitHub Pages, free)
 1. Create a free account at github.com and a new **public** repository, e.g. `media-shelf`.
-2. Upload all the files in this folder, keeping the `icons` folder.
+2. Upload all the files in this folder.
 3. In the repository, go to **Settings → Pages**, choose **Deploy from a branch**, select `main` and `/ (root)`, and click **Save**.
 4. After a minute the app is live at `https://YOUR-USERNAME.github.io/media-shelf/`.
 

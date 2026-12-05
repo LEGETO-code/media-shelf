@@ -1,14 +1,17 @@
 // Offline support: keeps a copy of the app on the device so it opens without internet.
 // Strategy: serve from the cache instantly, refresh the cache in the background when online.
-const CACHE = 'media-shelf-v2';
+const CACHE = 'media-shelf-v3';
 const ASSETS = [
   './', './index.html', './styles.css', './app.js', './db.js', './sync.js', './config.js',
-  './manifest.webmanifest', './icons/icon.svg', './icons/icon-192.png', './icons/icon-512.png',
-  './icons/apple-touch-icon.png',
+  './manifest.webmanifest', './icon.svg', './icon-192.png', './icon-512.png',
+  './apple-touch-icon.png',
 ];
 
 self.addEventListener('install', event => {
-  event.waitUntil(caches.open(CACHE).then(c => c.addAll(ASSETS)).then(() => self.skipWaiting()));
+  // Cache each file separately, so one missing file can't stop offline mode from working.
+  event.waitUntil(caches.open(CACHE)
+    .then(c => Promise.all(ASSETS.map(a => c.add(a).catch(err => console.warn('Not cached:', a, err)))))
+    .then(() => self.skipWaiting()));
 });
 
 self.addEventListener('activate', event => {
