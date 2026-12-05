@@ -90,6 +90,7 @@
           <img id="photoPreview" alt="" hidden>
           <div id="photoPlaceholder" class="photo-placeholder">No photo yet</div>
           <span id="coverNote" class="cover-note" hidden>Cover from the internet</span>
+          <button type="button" class="adjust-btn" id="adjustPhotoBtn" hidden>✎ Adjust</button>
         </div>
         <div id="photoStrip" class="photo-strip"></div>
         <div class="photo-actions">
@@ -102,7 +103,7 @@
             Choose photos
           </label>
         </div>
-        <p class="muted small" id="photoHint">Up to 4 photos, e.g. front, back and the disc. Tap a small photo to make it the main one.</p>
+        <p class="muted small" id="photoHint">Up to 4 photos, e.g. front, back and the disc. Tap a small photo to make it the main one, and Adjust to crop or straighten it.</p>
 
         <div class="field">
           <span>Category</span>
@@ -246,6 +247,33 @@
       <button type="button" id="scanShutter" class="btn">Take photo of cover</button>
     </div>
     <label class="link small scan-file"><input type="file" id="scanFile" accept="image/*" capture="environment" hidden>Use the camera app instead</label>
+  </dialog>
+
+  <!-- Adjust a photo: crop, rotate, brightness, contrast -->
+  <dialog id="editDialog" class="scan editor" aria-labelledby="editTitle">
+    <div class="editor-head">
+      <button type="button" class="link" id="editCancel">Cancel</button>
+      <div><h2 id="editTitle">Adjust photo</h2><p id="editNote" class="editor-note" hidden></p></div>
+      <button type="button" class="link strong" id="editDone">Done</button>
+    </div>
+    <div class="edit-stage" id="editStage">
+      <canvas id="editCanvas"></canvas>
+      <div class="crop-box" id="cropBox" aria-label="Crop area: drag to move, drag the corners or edges to resize">
+        <span class="h nw" data-h="nw"></span><span class="h ne" data-h="ne"></span>
+        <span class="h sw" data-h="sw"></span><span class="h se" data-h="se"></span>
+        <span class="h n" data-h="n"></span><span class="h s" data-h="s"></span>
+        <span class="h w" data-h="w"></span><span class="h e" data-h="e"></span>
+      </div>
+    </div>
+    <div class="edit-tools">
+      <div class="edit-buttons">
+        <button type="button" class="btn ghost" id="editRotL" aria-label="Rotate left">⟲ Rotate</button>
+        <button type="button" class="btn ghost" id="editRotR" aria-label="Rotate right">Rotate ⟳</button>
+        <button type="button" class="btn ghost" id="editReset">Reset</button>
+      </div>
+      <label class="slider"><span>Brightness</span><input type="range" id="editBright" min="-60" max="60" step="1" value="0"><output id="editBrightVal">0</output></label>
+      <label class="slider"><span>Contrast</span><input type="range" id="editContrast" min="-60" max="60" step="1" value="0"><output id="editContrastVal">0</output></label>
+    </div>
   </dialog>
 
   <!-- "Do I already have it?" results -->

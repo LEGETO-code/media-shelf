@@ -1,10 +1,11 @@
 import * as db from './db.js';
 import * as sync from './sync.js';
 import { searchOnline, lookupBarcode, coverToDataURL } from './lookup.js';
-import { openScanner, readText } from './scanner.js';
+import { openScanner, readText, fileToCanvas } from './scanner.js';
+import { editPhoto } from './editor.js';
 import { extractFeatures, featuresUpToDate, findMatches, STRONG, FEATURE_VERSION } from './match.js';
 
-const APP_VERSION = '2.4.3';
+const APP_VERSION = '2.5.0';
 const CATEGORIES = ['Movies', 'Music', 'Audiobooks'];
 // The stored value stays "Movies" so older copies of the app and synced data keep working; it is shown as "Film & TV".
 const CATEGORY_LABEL = { Movies: 'Film & TV', Music: 'Music', Audiobooks: 'Audiobooks' };
@@ -72,24 +73,6 @@ function canvasToJpeg(canvas, max = 1200, quality = 0.78) {
   c.width = Math.round(canvas.width * s); c.height = Math.round(canvas.height * s);
   c.getContext('2d').drawImage(canvas, 0, 0, c.width, c.height);
   return c.toDataURL('image/jpeg', quality);
-}
-
-async function resizeImage(file, max = 1200, quality = 0.78) {
-  const url = URL.createObjectURL(file);
-  try {
-    const img = await new Promise((resolve, reject) => {
-      const i = new Image();
-      i.onload = () => resolve(i);
-      i.onerror = () => reject(new Error('That image could not be opened. Try a JPEG or PNG photo.'));
-      i.src = url;
-    });
-    const c = document.createElement('canvas');
-    c.width = img.naturalWidth; c.height = img.naturalHeight;
-    c.getContext('2d').drawImage(img, 0, 0);
-    return canvasToJpeg(c, max, quality);
-  } finally {
-    URL.revokeObjectURL(url);
-  }
 }
 
 // Fuzzy text matching, used to recognise items from the words read off a cover.
@@ -426,6 +409,7 @@ function renderPhotos() {
   if (main) prev.src = main; else prev.removeAttribute('src');
   $('#photoPlaceholder').hidden = !!main;
   $('#coverNote').hidden = !(main && !state.photos.length && state.cover);
+  $('#adjustPhotoBtn').hidden = !main;
   $('#photoStrip').innerHTML = state.photos.map((p, n) => `
     <div class="ph${n === 0 ? ' main' : ''}" data-n="${n}" role="button" tabindex="0" aria-label="Photo ${n + 1}${n === 0 ? ' (main)' : ', tap to make main'}">
       <img src="${p}" alt=""><button type="button" class="x" data-remove="${n}" aria-label="Remove photo">×</button>
@@ -581,14 +565,44 @@ async function deleteItem() {
   scheduleSync();
 }
 
+// Each new photo opens the adjuster first (crop, rotate, brightness). Cancel leaves that photo out.
 async function onPhotosPicked(e) {
   const files = [...(e.target.files || [])];
   e.target.value = '';
-  for (const file of files) {
-    if (state.photos.length >= MAX_PHOTOS) { toast(`Up to ${MAX_PHOTOS} photos per item`); break; }
-    try { state.photos.push(await resizeImage(file, state.photos.length ? 900 : 1200, state.photos.length ? 0.72 : 0.78)); }
-    catch (err) { toast(err.message); }
+  const room = MAX_PHOTOS - state.photos.length;
+  if (files.length > room) toast(`Up to ${MAX_PHOTOS} photos per item`);
+  const take = files.slice(0, Math.max(0, room));
+  for (let n = 0; n < take.length; n++) {
+    let canvas;
+    try { canvas = await fileToCanvas(take[n], 2400); } catch (err) { toast(err.message); continue; }
+    const edited = await editPhoto(canvas, { note: take.length > 1 ? `Photo ${n + 1} of ${take.length}` : '' });
+    if (!edited) continue;
+    const first = !state.photos.length;
+    state.photos.push(canvasToJpeg(edited, first ? 1200 : 900, first ? 0.8 : 0.74));
+    renderPhotos();
   }
+}
+
+// "Adjust" on the big picture: edit the main photo (or the cover, when there's no photo).
+async function adjustMainPhoto() {
+  const usePhoto = state.photos.length > 0;
+  const src = usePhoto ? state.photos[0] : state.cover;
+  if (!src) return;
+  let canvas;
+  try {
+    const img = await loadImage(src);
+    canvas = document.createElement('canvas');
+    canvas.width = img.naturalWidth; canvas.height = img.naturalHeight;
+    const ctx = canvas.getContext('2d', { willReadFrequently: true });
+    ctx.drawImage(img, 0, 0);
+    ctx.getImageData(0, 0, 1, 1); // fails if the website doesn't allow its picture to be changed
+  } catch {
+    return toast("This cover comes from a website that doesn't allow changes. Take a photo instead.");
+  }
+  const edited = await editPhoto(canvas);
+  if (!edited) return;
+  if (usePhoto) state.photos[0] = canvasToJpeg(edited, 1200, 0.82);
+  else state.cover = canvasToJpeg(edited, 900, 0.82);
   renderPhotos();
 }
 
@@ -1001,6 +1015,7 @@ function wire() {
   $('#photoCamera').addEventListener('change', onPhotosPicked);
   $('#photoLibrary').addEventListener('change', onPhotosPicked);
   $('#photoStrip').addEventListener('click', onPhotoStripClick);
+  $('#adjustPhotoBtn').addEventListener('click', adjustMainPhoto);
   $('#loanedTo').addEventListener('input', () => { if ($('#loanedTo').value && !$('#loanedDate').value) $('#loanedDate').value = today(); });
   $('#returnedBtn').addEventListener('click', () => { $('#loanedTo').value = ''; $('#loanedDate').value = ''; toast('Marked as returned. Tap Save to keep it.'); });
   $('#deleteBtn').addEventListener('click', deleteItem);
