@@ -1,0 +1,185 @@
+// Optional cloud sync with Supabase (free plan), using its plain HTTP API.
+// Strategy: the device is the source of truth while offline. When online and signed in,
+// we pull rows changed on the server since the last pull, keep whichever copy was edited
+// most recently, then push local changes. Deletions are kept as "tombstones" so they sync too.
+import * as db from './db.js';
+import { DEFAULT_CONFIG } from './config.js';
+
+const TABLE = 'media_items';
+const PULL_PAGE = 50;
+const PUSH_BATCH = 10;
+const FIELDS = ['id', 'title', 'creator', 'year', 'category', 'format', 'photo', 'notes', 'created_at', 'updated_at', 'deleted'];
+
+let listeners = [];
+export function onStatus(fn) { listeners.push(fn); }
+function emit(status, detail) { listeners.forEach(fn => fn(status, detail)); }
+
+export async function getConfig() {
+  const saved = await db.getMeta('config');
+  const cfg = { ...DEFAULT_CONFIG };
+  if (saved?.url) cfg.url = saved.url;
+  if (saved?.anonKey) cfg.anonKey = saved.anonKey;
+  cfg.url = (cfg.url || '').trim().replace(/\/+$/, '');
+  cfg.anonKey = (cfg.anonKey || '').trim();
+  return cfg;
+}
+export const saveConfig = cfg => db.setMeta('config', cfg);
+export const isConfigured = cfg => Boolean(cfg.url && cfg.anonKey);
+export const getSession = () => db.getMeta('session');
+
+function headers(cfg, token) {
+  return {
+    apikey: cfg.anonKey,
+    Authorization: 'Bearer ' + (token || cfg.anonKey),
+    'Content-Type': 'application/json',
+  };
+}
+
+async function readError(res, fallback) {
+  const body = await res.json().catch(() => ({}));
+  return new Error(body.error_description || body.msg || body.message || body.error || `${fallback} (${res.status})`);
+}
+
+async function auth(cfg, path, body) {
+  const res = await fetch(`${cfg.url}/auth/v1/${path}`, { method: 'POST', headers: headers(cfg), body: JSON.stringify(body) });
+  if (!res.ok) throw await readError(res, 'Sign-in failed');
+  return res.json();
+}
+
+async function storeSession(j) {
+  const s = {
+    access_token: j.access_token,
+    refresh_token: j.refresh_token,
+    expires_at: Date.now() + (j.expires_in || 3600) * 1000,
+    email: j.user?.email,
+    user_id: j.user?.id,
+  };
+  await db.setMeta('session', s);
+  return s;
+}
+
+// Called after a successful sign-in: everything on this device gets merged into the account.
+async function afterSignIn(session) {
+  const prevUser = await db.getMeta('lastUser');
+  if (prevUser !== session.user_id) {
+    const items = await db.allItems();
+    await db.putItems(items.map(i => ({ ...i, dirty: true })));
+    await db.setMeta('lastPull', null);
+    await db.setMeta('lastUser', session.user_id);
+  }
+}
+
+export async function signUp(email, password) {
+  const cfg = await getConfig();
+  const j = await auth(cfg, 'signup', { email, password });
+  if (j.access_token) {
+    const s = await storeSession(j);
+    await afterSignIn(s);
+    return { signedIn: true };
+  }
+  return { signedIn: false }; // email confirmation required
+}
+
+export async function signIn(email, password) {
+  const cfg = await getConfig();
+  const j = await auth(cfg, 'token?grant_type=password', { email, password });
+  const s = await storeSession(j);
+  await afterSignIn(s);
+  return s;
+}
+
+export async function signOut(removeLocalData) {
+  await db.setMeta('session', null);
+  await db.setMeta('lastSync', null);
+  if (removeLocalData) {
+    await db.clearItems();
+    await db.setMeta('lastPull', null);
+    await db.setMeta('lastUser', null);
+  }
+  emit('local');
+}
+
+async function validSession(cfg) {
+  let s = await getSession();
+  if (!s) return null;
+  if (s.expires_at - 60_000 > Date.now()) return s;
+  const res = await fetch(`${cfg.url}/auth/v1/token?grant_type=refresh_token`, {
+    method: 'POST', headers: headers(cfg), body: JSON.stringify({ refresh_token: s.refresh_token }),
+  });
+  if (res.status >= 400 && res.status < 500) {
+    await db.setMeta('session', null);
+    throw new Error('Your login expired. Please sign in again.');
+  }
+  if (!res.ok) throw await readError(res, 'Could not refresh login');
+  return storeSession(await res.json());
+}
+
+const toRow = item => Object.fromEntries(FIELDS.map(f => [f, item[f] ?? null]));
+const fromRow = row => ({ ...Object.fromEntries(FIELDS.map(f => [f, row[f] ?? null])), deleted: !!row.deleted, dirty: false });
+const newer = (a, b) => new Date(a).getTime() > new Date(b).getTime();
+
+let running = null;
+export function syncNow() {
+  if (!running) running = doSync().finally(() => { running = null; });
+  return running;
+}
+
+async function doSync() {
+  const cfg = await getConfig();
+  if (!isConfigured(cfg) || !(await getSession())) { emit('local'); return { changed: 0 }; }
+  if (!navigator.onLine) { emit('offline'); return { changed: 0 }; }
+  emit('syncing');
+  try {
+    const session = await validSession(cfg);
+    if (!session) { emit('local'); return { changed: 0 }; }
+    const h = headers(cfg, session.access_token);
+    const base = `${cfg.url}/rest/v1/${TABLE}`;
+    let changed = 0;
+
+    // 1. Pull changes from the cloud
+    let cursor = (await db.getMeta('lastPull')) || '1970-01-01T00:00:00Z';
+    for (;;) {
+      const url = `${base}?select=*&server_updated_at=gt.${encodeURIComponent(cursor)}&order=server_updated_at.asc&limit=${PULL_PAGE}`;
+      const res = await fetch(url, { headers: h });
+      if (!res.ok) throw await readError(res, 'Download failed');
+      const rows = await res.json();
+      const updates = [];
+      for (const row of rows) {
+        const local = await db.getItem(row.id);
+        if (!local || newer(row.updated_at, local.updated_at)) updates.push(fromRow(row));
+      }
+      if (updates.length) { await db.putItems(updates); changed += updates.length; }
+      if (rows.length) {
+        cursor = rows[rows.length - 1].server_updated_at;
+        await db.setMeta('lastPull', cursor);
+      }
+      if (rows.length < PULL_PAGE) break;
+    }
+
+    // 2. Push local changes to the cloud
+    const dirty = (await db.allItems()).filter(i => i.dirty);
+    for (let i = 0; i < dirty.length; i += PUSH_BATCH) {
+      const batch = dirty.slice(i, i + PUSH_BATCH);
+      const res = await fetch(`${base}?on_conflict=id`, {
+        method: 'POST',
+        headers: { ...h, Prefer: 'resolution=merge-duplicates,return=minimal' },
+        body: JSON.stringify(batch.map(toRow)),
+      });
+      if (!res.ok) throw await readError(res, 'Upload failed');
+      // Only clear the flag if the item was not edited again while uploading.
+      const done = [];
+      for (const item of batch) {
+        const current = await db.getItem(item.id);
+        if (current && current.updated_at === item.updated_at) done.push({ ...current, dirty: false });
+      }
+      await db.putItems(done);
+    }
+
+    await db.setMeta('lastSync', new Date().toISOString());
+    emit('synced', { changed });
+    return { changed };
+  } catch (err) {
+    emit(navigator.onLine ? 'error' : 'offline', { message: err.message });
+    throw err;
+  }
+}

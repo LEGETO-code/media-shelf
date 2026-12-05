@@ -1,0 +1,196 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+  <meta name="theme-color" content="#f4f2ee" media="(prefers-color-scheme: light)" id="themeLight">
+  <meta name="theme-color" content="#14171f" media="(prefers-color-scheme: dark)" id="themeDark">
+  <script>
+    // Apply the saved theme before the page draws, so there is no flash of the wrong colours.
+    (function () { var t = localStorage.getItem('theme'); if (t === 'light' || t === 'dark') document.documentElement.dataset.theme = t; })();
+  </script>
+  <meta name="mobile-web-app-capable" content="yes">
+  <meta name="apple-mobile-web-app-capable" content="yes">
+  <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
+  <meta name="apple-mobile-web-app-title" content="Media Shelf">
+  <link rel="manifest" href="manifest.webmanifest">
+  <link rel="icon" href="icons/icon.svg" type="image/svg+xml">
+  <link rel="apple-touch-icon" href="icons/apple-touch-icon.png">
+  <link rel="stylesheet" href="styles.css">
+  <title>Media Shelf</title>
+</head>
+<body>
+  <header class="top">
+    <div class="brand">
+      <h1>Media Shelf</h1>
+      <button id="syncBadge" class="sync-badge" data-state="local" type="button">On this device</button>
+    </div>
+    <button id="settingsBtn" class="icon-btn" type="button" aria-label="Settings">
+      <svg viewBox="0 0 24 24" width="22" height="22" aria-hidden="true"><path fill="currentColor" d="M19.4 13a7.6 7.6 0 0 0 0-2l2.1-1.6-2-3.5-2.5 1a7.5 7.5 0 0 0-1.7-1L15 3h-4l-.4 2.9a7.5 7.5 0 0 0-1.7 1l-2.5-1-2 3.5L6.6 11a7.6 7.6 0 0 0 0 2l-2.1 1.6 2 3.5 2.5-1a7.5 7.5 0 0 0 1.7 1L11 21h4l.4-2.9a7.5 7.5 0 0 0 1.7-1l2.5 1 2-3.5zM13 15.5A3.5 3.5 0 1 1 13 8.5a3.5 3.5 0 0 1 0 7z" transform="translate(-1 0)"/></svg>
+    </button>
+  </header>
+
+  <nav class="tabs" id="tabs" aria-label="Categories">
+    <button type="button" data-cat="All" class="active">All <span class="count"></span></button>
+    <button type="button" data-cat="Movies">Movies <span class="count"></span></button>
+    <button type="button" data-cat="Music">Music <span class="count"></span></button>
+    <button type="button" data-cat="Audiobooks">Audiobooks <span class="count"></span></button>
+  </nav>
+
+  <div class="toolbar">
+    <input type="search" id="search" placeholder="Search titles, artists, directors…" autocomplete="off">
+    <div class="toolbar-row">
+      <select id="formatFilter" aria-label="Filter by format"><option value="">All formats</option></select>
+      <select id="sort" aria-label="Sort">
+        <option value="title">Title A–Z</option>
+        <option value="recent">Recently added</option>
+        <option value="creator">Artist / Director / Author</option>
+        <option value="year">Year</option>
+        <option value="format">Format</option>
+      </select>
+    </div>
+  </div>
+
+  <main id="grid" class="grid" aria-live="polite"></main>
+  <div id="empty" class="empty" hidden></div>
+
+  <button id="addBtn" class="fab" type="button" aria-label="Add item">
+    <svg viewBox="0 0 24 24" width="28" height="28" aria-hidden="true"><path fill="currentColor" d="M11 5h2v6h6v2h-6v6h-2v-6H5v-2h6z"/></svg>
+  </button>
+
+  <!-- Add / edit item -->
+  <dialog id="itemDialog" class="sheet">
+    <form id="itemForm" method="dialog" novalidate>
+      <div class="sheet-head">
+        <button type="button" class="link" data-close>Cancel</button>
+        <h2 id="itemDialogTitle">Add item</h2>
+        <button type="submit" class="link strong">Save</button>
+      </div>
+      <div class="sheet-body">
+        <div class="photo-box">
+          <img id="photoPreview" alt="" hidden>
+          <div id="photoPlaceholder" class="photo-placeholder">No photo yet</div>
+        </div>
+        <div class="photo-actions">
+          <label class="btn">
+            <input type="file" id="photoCamera" accept="image/*" capture="environment" hidden>
+            Take photo
+          </label>
+          <label class="btn">
+            <input type="file" id="photoLibrary" accept="image/*" hidden>
+            Choose photo
+          </label>
+          <button type="button" class="btn ghost" id="photoRemove" hidden>Remove</button>
+        </div>
+
+        <div class="field">
+          <span>Category</span>
+          <div class="segmented" id="categoryField" role="radiogroup" aria-label="Category">
+          <label><input type="radio" name="category" value="Movies" checked><span>Movies</span></label>
+          <label><input type="radio" name="category" value="Music"><span>Music</span></label>
+          <label><input type="radio" name="category" value="Audiobooks"><span>Audiobooks</span></label>
+          </div>
+        </div>
+
+        <label class="field">
+          <span>Format</span>
+          <select name="formatSelect" id="formatSelect"></select>
+        </label>
+        <label class="field" id="customFormatField" hidden>
+          <span>Format name</span>
+          <input name="customFormat" id="customFormat" placeholder="e.g. 8-track, HD DVD, Reel-to-reel">
+        </label>
+
+        <label class="field">
+          <span>Title <em>*</em></span>
+          <input name="title" id="titleInput" required placeholder="Movie, album or book title">
+        </label>
+        <label class="field">
+          <span id="creatorLabel">Director</span>
+          <input name="creator" id="creatorInput">
+        </label>
+        <label class="field">
+          <span>Year</span>
+          <input name="year" type="number" inputmode="numeric" min="1800" max="2100" placeholder="e.g. 1994">
+        </label>
+        <label class="field">
+          <span>Notes</span>
+          <textarea name="notes" rows="3" placeholder="Edition, condition, where you bought it…"></textarea>
+        </label>
+        <p class="form-error" id="formError" hidden></p>
+        <button type="button" class="btn danger wide" id="deleteBtn" hidden>Delete item</button>
+      </div>
+    </form>
+  </dialog>
+
+  <!-- Settings -->
+  <dialog id="settingsDialog" class="sheet">
+    <div class="sheet-head">
+      <span></span>
+      <h2>Settings</h2>
+      <button type="button" class="link strong" data-close>Done</button>
+    </div>
+    <div class="sheet-body">
+      <section class="card">
+        <h3>Appearance</h3>
+        <div class="theme-choice" id="themeChoice" role="radiogroup" aria-label="Theme">
+          <label><input type="radio" name="theme" value="auto"><span>Automatic</span></label>
+          <label><input type="radio" name="theme" value="light"><span>Light</span></label>
+          <label><input type="radio" name="theme" value="dark"><span>Dark</span></label>
+        </div>
+        <p class="muted">Automatic follows your phone or computer's light/dark setting.</p>
+      </section>
+
+      <section class="card">
+        <h3>Sync between devices</h3>
+        <div id="syncSetup">
+          <p class="muted">Your collection is saved on this device and works offline. To see it on your other devices, connect a free Supabase project (see the setup guide), then sign in with the same account on every device.</p>
+          <label class="field"><span>Supabase project URL</span><input id="cfgUrl" placeholder="https://xxxx.supabase.co" autocomplete="off" autocapitalize="off"></label>
+          <label class="field"><span>Supabase anon key</span><input id="cfgKey" placeholder="eyJ…" autocomplete="off" autocapitalize="off"></label>
+          <button type="button" class="btn wide" id="cfgSave">Save sync settings</button>
+        </div>
+        <form id="signInForm" hidden>
+          <label class="field"><span>Email</span><input id="authEmail" type="email" autocomplete="email" autocapitalize="off"></label>
+          <label class="field"><span>Password</span><input id="authPassword" type="password" autocomplete="current-password" minlength="6"></label>
+          <div class="row">
+            <button type="submit" class="btn" id="signInBtn">Sign in</button>
+            <button type="button" class="btn ghost" id="signUpBtn">Create account</button>
+          </div>
+          <button type="button" class="link small" id="cfgEdit">Change sync settings</button>
+        </form>
+        <div id="signedIn" hidden>
+          <p>Signed in as <strong id="accountEmail"></strong></p>
+          <p class="muted" id="lastSync"></p>
+          <div class="row">
+            <button type="button" class="btn" id="syncNowBtn">Sync now</button>
+            <button type="button" class="btn ghost" id="signOutBtn">Sign out</button>
+          </div>
+        </div>
+        <p class="form-error" id="authError" hidden></p>
+      </section>
+
+      <section class="card">
+        <h3>Your collection</h3>
+        <div id="stats" class="stats"></div>
+      </section>
+
+      <section class="card">
+        <h3>Backup</h3>
+        <p class="muted">Save a copy of your whole collection, photos included, as a file. You can restore it on any device.</p>
+        <div class="row">
+          <button type="button" class="btn" id="exportBtn">Export backup</button>
+          <label class="btn ghost"><input type="file" id="importFile" accept="application/json,.json" hidden>Import backup</label>
+        </div>
+      </section>
+
+      <section class="card">
+        <h3>About storage</h3>
+        <p class="muted" id="storageInfo">Everything is stored on this device.</p>
+      </section>
+    </div>
+  </dialog>
+
+  <div id="toast" class="toast" role="status" hidden></div>
+  <script type="module" src="app.js"></script>
+</body>
+</html>

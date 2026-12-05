@@ -1,0 +1,52 @@
+# Media Shelf
+
+A free app for cataloguing your physical media (DVD, Blu-ray, 4K UHD, VHS, LaserDisc, CD, vinyl, cassette, MiniDisc, or any format you type in). Each item goes under **Movies**, **Music** or **Audiobooks**, with a title, artist/director/author, year, notes and a photo of the actual disc or case.
+
+- Works on **iPhone, iPad, Android and PC/Mac**. It is installed from the browser to your home screen or desktop.
+- Works **fully offline**. Everything is saved on the device first.
+- Optional **sync** between devices: sign in with the same account and your collection appears everywhere.
+- **Backup**: export the whole collection, photos included, to a single file.
+- Costs nothing. It uses GitHub Pages (free hosting) and Supabase's free plan (sync), with no card, no trial and no subscription.
+
+## Files
+
+| File | What it does |
+|---|---|
+| `index.html`, `styles.css`, `app.js` | The app |
+| `db.js` | On-device storage |
+| `sync.js` | Sync with Supabase |
+| `config.js` | Your Supabase details (fill in once) |
+| `sw.js`, `manifest.webmanifest`, `icons/` | Make it installable and usable offline |
+| `supabase-setup.sql` | Creates the sync database table (run once) |
+
+## Setup (one time, about 15 minutes)
+
+### 1. Sync database (Supabase, free)
+1. Create a free account at supabase.com and click **New project**. Pick any name and a database password, and choose the region closest to you.
+2. Open **SQL Editor → New query**, paste everything from `supabase-setup.sql`, and click **Run**.
+3. Open **Project Settings → API** and copy the **Project URL** and the **anon public** key into `config.js`.
+4. Optional: to sign up without a confirmation email, open **Authentication → Sign In / Providers → Email** and turn off **Confirm email**.
+
+The free plan pauses a project after about a week with no use at all. Nothing is lost: open the Supabase dashboard and click **Restore**. Using the app regularly keeps it awake. Your devices keep working offline either way.
+
+### 2. Put the app online (GitHub Pages, free)
+1. Create a free account at github.com and a new **public** repository, e.g. `media-shelf`.
+2. Upload all the files in this folder, keeping the `icons` folder.
+3. In the repository, go to **Settings → Pages**, choose **Deploy from a branch**, select `main` and `/ (root)`, and click **Save**.
+4. After a minute the app is live at `https://YOUR-USERNAME.github.io/media-shelf/`.
+
+### 3. Install on each device
+- **iPhone/iPad**: open the link in **Safari**, tap **Share → Add to Home Screen**. Always open the app from that icon. iOS keeps an installed app's data safe; data in a normal Safari tab can be cleared after a few weeks without use.
+- **Android**: open the link in **Chrome**, then tap **⋮ → Install app** (or **Add to Home screen**).
+- **PC/Mac**: open the link in **Chrome or Edge** and click the install icon in the address bar.
+
+Then open **⚙ Settings → Sync between devices**. Create an account on the first device and **sign in** with the same email and password on the others.
+
+## How sync works
+- Every change is saved on the device straight away, online or not.
+- When the device is online and signed in, the app syncs automatically: on open, after each change, when the connection returns, and every 5 minutes.
+- If the same item was edited on two devices, the most recent edit wins.
+- Photos are shrunk to about 150 KB before saving, so thousands of items fit within the free limits.
+
+## Updating the app later
+After changing any file, increase the version in `sw.js` (`media-shelf-v1` → `media-shelf-v2`) so devices pick up the new version.
