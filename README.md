@@ -9,7 +9,7 @@ A free app for cataloguing your physical media (DVD, Blu-ray, 4K UHD, VHS, Laser
 - **Version 2:**
   - **Scan barcode** fills in the details for you.
   - **Find details** looks up a cover, year and director/artist/author by title.
-  - **Do I already have it?** Tap the camera in the search bar, then scan a barcode or photograph a cover.
+  - **Do I already have it?** Tap the camera in the search bar, then scan a barcode or photograph a cover. Version 2.1 recognises covers by comparing the photo with your saved pictures, and falls back to reading the text.
   - **Wishlist** and **Lent out** lists.
   - Extra fields: edition, condition, price, date bought, where it's kept.
   - Up to 4 photos per item.
@@ -29,6 +29,7 @@ A free app for cataloguing your physical media (DVD, Blu-ray, 4K UHD, VHS, Laser
 | `supabase-setup.sql` | Creates the sync database table (run once) |
 | `update-v2.sql` | One-time database update for version 2 |
 | `lookup.js`, `scanner.js`, `zxing.min.js` | Online look-ups and the barcode reader |
+| `match.js`, `jsfeat.min.js` | Recognises covers from photos (works offline) |
 | `tesseract*`, `worker.min.js`, `eng.traineddata.gz` | Reads text on covers (works offline after first use) |
 
 ## Setup (one time, about 15 minutes)

@@ -2,8 +2,9 @@ import * as db from './db.js';
 import * as sync from './sync.js';
 import { searchOnline, lookupBarcode, coverToDataURL } from './lookup.js';
 import { openScanner, readText } from './scanner.js';
+import { extractFeatures, featuresUpToDate, findMatches, STRONG } from './match.js';
 
-const APP_VERSION = '2.0';
+const APP_VERSION = '2.1';
 const CATEGORIES = ['Movies', 'Music', 'Audiobooks'];
 const FORMATS = ['DVD', 'Blu-ray', '4K UHD Blu-ray', 'VHS', 'LaserDisc', 'CD', 'Vinyl', 'Cassette', 'MiniDisc', 'MP3 CD'];
 const CREATOR_LABEL = { Movies: 'Director', Music: 'Artist', Audiobooks: 'Author / Narrator' };
@@ -88,8 +89,11 @@ function lev(a, b) {
   }
   return prev[b.length];
 }
+const compact = s => sortKey(s).replace(/[^a-z0-9]+/g, '');
+const trigrams = s => { const set = new Set(); for (let i = 0; i + 3 <= s.length; i++) set.add(s.slice(i, i + 3)); return set; };
 function textMatches(text) {
   const seen = new Set(words(text));
+  const textTri = trigrams(norm(text).replace(/[^a-z0-9]+/g, ''));
   const has = w => seen.has(w) || (w.length >= 5 && [...seen].some(o => lev(o, w) <= 1));
   const results = [];
   for (const item of live()) {
@@ -100,6 +104,14 @@ function textMatches(text) {
     let score = hits / tw.length;
     if (tw.length === 1 && tw[0].length < 4 && !seen.has(tw[0])) score = 0;
     const cw = words(item.creator).filter(w => !STOP.has(w) && w.length >= 3);
+    // Letter-level check: copes with misread letters and words run together ("RHEMATRIX").
+    const t = compact(item.title);
+    if (t.length >= 5) {
+      const tt = trigrams(t); let hit = 0;
+      tt.forEach(x => { if (textTri.has(x)) hit++; });
+      const ts = hit / tt.size;
+      if (ts >= 0.6) score = Math.max(score, ts);
+    }
     if (score > 0 && cw.some(has)) score = Math.min(1, score + 0.25);
     if (score >= 0.5) results.push({ item, score });
   }
@@ -113,6 +125,69 @@ function findDuplicates({ id, title, format, barcode }) {
   const similar = others.filter(i => !exact.includes(i) && key && sortKey(i.title) === key);
   return { exact, similar };
 }
+
+// ---------- picture fingerprints (for "Do I already have it?") ----------
+const featureCache = new Map();
+const imgSig = src => `${src.length}:${src.slice(-24)}`;
+const refImages = item => [item.photos?.[0], item.cover].filter((v, n, a) => v && a.indexOf(v) === n);
+
+async function loadImage(src) {
+  const img = new Image();
+  if (!src.startsWith('data:')) img.crossOrigin = 'anonymous';
+  img.src = src;
+  await img.decode();
+  return img;
+}
+
+async function featureFor(item, n, src) {
+  const key = `${item.id}:${n}`, sig = imgSig(src);
+  let rec = featureCache.get(key);
+  if (!rec) { rec = await db.getFeature(key); if (rec) featureCache.set(key, rec); }
+  if (rec && rec.sig === sig && featuresUpToDate(rec)) return rec;
+  try {
+    const f = await extractFeatures(await loadImage(src), 'ref');
+    rec = { key, item: item.id, sig, ...f };
+    featureCache.set(key, rec);
+    await db.putFeature(rec);
+    return rec;
+  } catch { return null; } // e.g. an internet cover that can't be analysed
+}
+
+async function buildIndex(onProgress) {
+  const items = live().filter(i => refImages(i).length);
+  const refs = [];
+  for (let k = 0; k < items.length; k++) {
+    const imgs = refImages(items[k]);
+    for (let n = 0; n < imgs.length; n++) {
+      const f = await featureFor(items[k], n, imgs[n]);
+      if (f?.n) refs.push({ key: items[k].id, f });
+    }
+    onProgress?.(k + 1, items.length);
+  }
+  return refs;
+}
+
+// Prepare fingerprints quietly in the background, so scanning is quick.
+let warming = false;
+async function warmFeatures() {
+  if (warming) return;
+  warming = true;
+  try {
+    for (const item of live()) {
+      const imgs = refImages(item);
+      for (let n = 0; n < imgs.length; n++) {
+        if (document.visibilityState !== 'visible' || document.querySelector('#scanDialog[open]')) return;
+        const key = `${item.id}:${n}`, cached = featureCache.get(key) || await db.getFeature(key);
+        if (cached && cached.sig === imgSig(imgs[n]) && featuresUpToDate(cached)) { featureCache.set(key, cached); continue; }
+        await featureFor(item, n, imgs[n]);
+        await new Promise(r => setTimeout(r, 150));
+      }
+    }
+    const valid = new Set(live().flatMap(i => refImages(i).map((_, n) => `${i.id}:${n}`)));
+    for (const key of await db.allFeatureKeys()) if (!valid.has(key)) { featureCache.delete(key); await db.deleteFeature(key); }
+  } catch (err) { console.warn('Preparing pictures', err); } finally { warming = false; }
+}
+const scheduleWarm = (ms = 3000) => setTimeout(() => (window.requestIdleCallback || setTimeout)(() => warmFeatures()), ms);
 
 // ---------- rendering ----------
 async function load() {
@@ -313,6 +388,7 @@ async function saveItem(e) {
   if (item.loaned_to && !item.loaned_date) item.loaned_date = today();
   if (!item.loaned_to) item.loaned_date = null;
   await db.putItem(item);
+  scheduleWarm(500);
   dlg.close();
   toast(state.editing ? 'Saved' : item.status === 'wishlist' ? `Added “${title}” to your wishlist` : `Added “${title}”`);
   await load();
@@ -465,19 +541,44 @@ async function checkBarcode(code) {
 
 async function checkPhoto(canvas) {
   const photo = canvasToJpeg(canvas, 1200);
-  showMatches({ icon: '📖', heading: 'Reading the cover…', text: 'This takes a few seconds (longer the first time).', extra: '<div class="progress"><div id="ocrBar"></div></div>' });
+  const bar = p => { const el = $('#ocrBar'); if (el) el.style.width = `${Math.round(p * 100)}%`; };
+  const progress = '<div class="progress"><div id="ocrBar"></div></div>';
+
+  // 1. Compare with the pictures of your items (best for covers, works offline).
+  let visual = [];
+  if (live().some(i => refImages(i).length)) {
+    showMatches({ icon: '🔍', heading: 'Comparing with your photos…', text: 'The first time takes longer while your photos are prepared.', extra: progress });
+    try {
+      const query = await extractFeatures(canvas, 'query');
+      const refs = await buildIndex((d, t) => bar(0.6 * d / t));
+      const best = new Map();
+      for (const m of await findMatches(query, refs, (d, t) => bar(0.6 + 0.4 * d / t))) best.set(m.key, Math.max(best.get(m.key) || 0, m.score));
+      visual = [...best].map(([id, score]) => ({ item: state.items.find(i => i.id === id), score })).filter(v => v.item && !v.item.deleted);
+    } catch (err) { console.warn('Visual matching', err); }
+    if (!matchDlg.open) return; // closed meanwhile
+  }
+  const strong = visual.filter(v => v.score >= STRONG).sort((a, b) => b.score - a.score);
+  if (strong.length) {
+    const wish = strong[0].item.status === 'wishlist';
+    return showMatches({ icon: wish ? '⭐' : '✅', heading: wish ? "It's on your wishlist" : 'You already have it', text: 'Recognised from your photos.', list: strong.map(v => ({ item: v.item })), extra: '<button type="button" class="btn ghost wide" data-rescan>Scan something else</button>' });
+  }
+
+  // 2. Read the text on the cover (helps for items without a photo).
+  showMatches({ icon: '📖', heading: 'Reading the cover…', text: 'This takes a few seconds (longer the first time).', extra: progress });
+  bar(0);
   let text = '';
   try {
-    text = await readText(canvas, m => {
-      const bar = $('#ocrBar');
-      if (bar && m.status === 'recognizing text') bar.style.width = `${Math.round(m.progress * 100)}%`;
-    });
+    text = await readText(canvas, m => { if (m.status === 'recognizing text') bar(m.progress); });
   } catch (err) {
     console.warn(err);
+    if (!matchDlg.open) return;
     return showMatches({ icon: '⚠️', heading: "Couldn't read the photo", text: navigator.onLine ? 'Please try again.' : 'The text reader has to be downloaded once with internet. Try again when you are online.', extra: '<button type="button" class="btn ghost wide" data-rescan>Try again</button>' });
   }
   if (!matchDlg.open) return; // closed while reading
-  const matches = textMatches(text);
+  const merged = new Map();
+  for (const m of textMatches(text)) merged.set(m.item.id, m);
+  for (const v of visual) if (!merged.has(v.item.id)) merged.set(v.item.id, { item: v.item, score: 0.6 });
+  const matches = [...merged.values()].sort((a, b) => b.score - a.score);
   const lines = text.split('\n').map(l => l.trim()).filter(l => /[a-z]{3}/i.test(l));
   const guess = lines.sort((a, b) => b.replace(/[^a-z]/gi, '').length - a.replace(/[^a-z]/gi, '').length)[0] || '';
   const prefill = { title: guess.replace(/[^\p{L}\p{N} '&:!?.,-]/gu, '').trim().slice(0, 80), photos: [photo] };
@@ -490,9 +591,9 @@ async function checkPhoto(canvas) {
     return showMatches({ icon: '🤔', heading: 'Possibly one of these', text: 'Tap one to check it. If none is right, you probably don\'t have it.', list: matches, extra: readBox + addButtons(prefill) });
   }
   showMatches({
-    icon: text.trim() ? '🆕' : '😕',
-    heading: text.trim() ? 'No match in your collection' : "Couldn't read any text",
-    text: text.trim() ? 'Nothing you own matches the words on this cover.' : 'Try again with the title filling more of the picture and good light, or scan the barcode instead.',
+    icon: '🆕',
+    heading: 'No match in your collection',
+    text: 'Nothing you own looks like this cover. For the most reliable check, scan the barcode, or photograph the front cover so it fills the screen.',
     extra: readBox + addButtons(prefill),
   });
 }
@@ -511,7 +612,7 @@ function setBadge(status, detail) {
 
 sync.onStatus(async (status, detail) => {
   setBadge(status, detail);
-  if (status === 'synced') await load();
+  if (status === 'synced') { await load(); scheduleWarm(); }
   if (settings.open) refreshSettings();
 });
 
@@ -756,6 +857,7 @@ function wire() {
 async function init() {
   wire();
   await load();
+  scheduleWarm(4000);
   navigator.storage?.persist?.().catch(() => {});
   if ('serviceWorker' in navigator && location.protocol !== 'file:') {
     // When a new version of the app is published, switch to it straight away

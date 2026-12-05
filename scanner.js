@@ -61,6 +61,31 @@ export async function decodeBarcode(canvas) {
 // ---------- text reading (OCR) ----------
 const OCR_FILES = ['tesseract.min.js', 'worker.min.js', 'tesseract-core-lstm.wasm.js', 'tesseract-core-simd-lstm.wasm.js', 'eng.traineddata.gz'];
 let ocrWorker;
+
+// Prepare the photo: greyscale at a good size, with the contrast stretched.
+function prepareGray(canvas, maxSide = 1800) {
+  const s = maxSide / Math.max(canvas.width, canvas.height);
+  const c = document.createElement('canvas');
+  c.width = Math.round(canvas.width * s); c.height = Math.round(canvas.height * s);
+  const ctx = c.getContext('2d', { willReadFrequently: true });
+  ctx.imageSmoothingQuality = 'high';
+  ctx.drawImage(canvas, 0, 0, c.width, c.height);
+  const img = ctx.getImageData(0, 0, c.width, c.height), d = img.data, n = d.length / 4;
+  const g = new Uint8ClampedArray(n), hist = new Uint32Array(256);
+  for (let i = 0; i < n; i++) { const v = (d[i * 4] * 299 + d[i * 4 + 1] * 587 + d[i * 4 + 2] * 114) / 1000; g[i] = v; hist[g[i]]++; }
+  let lo = 0, hi = 255, acc = 0;
+  for (let v = 0; v < 256; v++) { acc += hist[v]; if (acc > n * 0.01) { lo = v; break; } }
+  acc = 0; for (let v = 255; v >= 0; v--) { acc += hist[v]; if (acc > n * 0.01) { hi = v; break; } }
+  const r = Math.max(1, hi - lo);
+  const make = invert => {
+    for (let i = 0; i < n; i++) { let v = (g[i] - lo) * 255 / r; if (invert) v = 255 - v; d[i * 4] = d[i * 4 + 1] = d[i * 4 + 2] = v; d[i * 4 + 3] = 255; }
+    const out = document.createElement('canvas'); out.width = c.width; out.height = c.height;
+    out.getContext('2d').putImageData(img, 0, 0);
+    return out;
+  };
+  return [make(false), make(true)]; // dark-on-light and light-on-dark versions
+}
+
 export async function readText(canvas, onProgress) {
   await loadScript('tesseract.min.js');
   if (!ocrWorker) {
@@ -71,15 +96,20 @@ export async function readText(canvas, onProgress) {
       langPath: base,
       workerBlobURL: false,
       logger: m => onProgress?.(m),
+    }).then(async w => {
+      // "Sparse text" mode: finds scattered words, like titles on a cover.
+      await w.setParameters({ tessedit_pageseg_mode: '11' });
+      return w;
     }).catch(err => { ocrWorker = null; throw err; });
   }
   const worker = await ocrWorker;
-  const { data } = await worker.recognize(canvas);
+  let text = '';
+  for (const variant of prepareGray(canvas)) text += (await worker.recognize(variant)).data.text + '\n';
   // Keep the text reader on the device so it works offline next time.
   if ('caches' in window && !localStorage.getItem('ocrCached')) {
     caches.open('media-shelf-ocr').then(c => c.addAll(OCR_FILES)).then(() => localStorage.setItem('ocrCached', '1')).catch(() => {});
   }
-  return data.text || '';
+  return text;
 }
 
 // ---------- camera dialog ----------
@@ -115,7 +145,7 @@ export function openScanner({ photo = true, title = 'Scan' } = {}) {
   const shutter = $('#scanShutter'), cancel = $('#scanCancel'), file = $('#scanFile');
   $('#scanTitle').textContent = title;
   shutter.hidden = !photo;
-  hint.textContent = photo ? 'Point at the barcode, or take a photo of the cover to read its title.' : 'Point the camera at the barcode.';
+  hint.textContent = photo ? 'Point at the barcode, or fill the screen with the front cover and tap "Take photo of cover".' : 'Point the camera at the barcode.';
 
   return new Promise(resolve => {
     let stream = null, timer = null, finished = false, busy = false;

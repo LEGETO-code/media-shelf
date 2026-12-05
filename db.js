@@ -1,6 +1,6 @@
 // Local on-device storage (IndexedDB). Everything lives here first; sync is optional.
 const DB_NAME = 'media-shelf';
-const DB_VERSION = 1;
+const DB_VERSION = 2; // v2 adds the 'features' store (picture fingerprints for visual matching)
 let dbPromise;
 
 function open() {
@@ -11,8 +11,9 @@ function open() {
         const db = req.result;
         if (!db.objectStoreNames.contains('items')) db.createObjectStore('items', { keyPath: 'id' });
         if (!db.objectStoreNames.contains('meta')) db.createObjectStore('meta');
+        if (!db.objectStoreNames.contains('features')) db.createObjectStore('features', { keyPath: 'key' });
       };
-      req.onsuccess = () => resolve(req.result);
+      req.onsuccess = () => { const db = req.result; db.onversionchange = () => db.close(); resolve(db); };
       req.onerror = () => reject(req.error);
     });
   }
@@ -51,3 +52,9 @@ export async function putItems(items) {
 
 export const getMeta = key => run('meta', 'readonly', s => s.get(key));
 export const setMeta = (key, value) => run('meta', 'readwrite', s => s.put(value, key));
+
+// Picture fingerprints used by "Do I already have it?" (only kept on this device, never synced).
+export const getFeature = key => run('features', 'readonly', s => s.get(key));
+export const putFeature = f => run('features', 'readwrite', s => s.put(f));
+export const allFeatureKeys = () => run('features', 'readonly', s => s.getAllKeys());
+export const deleteFeature = key => run('features', 'readwrite', s => s.delete(key));

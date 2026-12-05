@@ -1,10 +1,10 @@
 // Offline support: keeps a copy of the app on the device so it opens without internet.
 // Strategy: serve from the cache instantly, refresh the cache in the background when online.
-const CACHE = 'media-shelf-v5';
+const CACHE = 'media-shelf-v6';
 const KEEP = [CACHE, 'media-shelf-ocr', 'media-shelf-images'];
 const ASSETS = [
   './', './index.html', './styles.css', './app.js', './db.js', './sync.js', './config.js',
-  './lookup.js', './scanner.js', './zxing.min.js',
+  './lookup.js', './scanner.js', './zxing.min.js', './match.js', './jsfeat.min.js',
   './manifest.webmanifest', './icon.svg', './icon-192.png', './icon-512.png', './apple-touch-icon.png',
 ];
 
