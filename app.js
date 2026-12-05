@@ -5,7 +5,7 @@ import { openScanner, readText, fileToCanvas } from './scanner.js';
 import { editPhoto } from './editor.js';
 import { extractFeatures, featuresUpToDate, findMatches, STRONG, FEATURE_VERSION } from './match.js';
 
-const APP_VERSION = '2.5.1';
+const APP_VERSION = '2.5.2';
 const CATEGORIES = ['Movies', 'Music', 'Audiobooks'];
 // The stored value stays "Movies" so older copies of the app and synced data keep working; it is shown as "Film & TV".
 const CATEGORY_LABEL = { Movies: 'Film & TV', Music: 'Music', Audiobooks: 'Audiobooks' };

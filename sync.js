@@ -118,25 +118,57 @@ async function validSession(cfg) {
   return storeSession(await res.json());
 }
 
+// Fields that are not sent inside "extra".
+const NOT_EXTRA = new Set([...FIELDS, 'photos', 'dirty', 'extra', 'extra_photos']);
+
 function toRow(item) {
   const row = Object.fromEntries(FIELDS.map(f => [f, item[f] ?? null]));
   const photos = item.photos || (item.photo ? [item.photo] : []);
   row.photo = photos[0] || null;
   row.extra = Object.fromEntries(EXTRA_FIELDS.map(f => [f, item[f] ?? null]));
+  // Also pass on details this version doesn't know about (added by a newer version on another device).
+  for (const [k, v] of Object.entries(item)) if (!NOT_EXTRA.has(k) && !(k in row.extra)) row.extra[k] = v ?? null;
   row.extra.extra_photos = photos.slice(1);
   return row;
 }
-function fromRow(row) {
+export function fromRow(row) {
   const extra = row.extra || {};
   const item = Object.fromEntries(FIELDS.map(f => [f, row[f] ?? null]));
-  EXTRA_FIELDS.forEach(f => { item[f] = extra[f] ?? null; });
+  // Keep every detail, including ones a newer version added, so nothing is lost on the way.
+  for (const [k, v] of Object.entries(extra)) if (!NOT_EXTRA.has(k)) item[k] = v ?? null;
+  EXTRA_FIELDS.forEach(f => { if (!(f in item)) item[f] = null; });
   item.photos = [row.photo, ...(extra.extra_photos || [])].filter(Boolean);
   item.status = item.status || 'owned';
   item.deleted = !!row.deleted;
   item.dirty = false;
   return item;
 }
-const newer = (a, b) => new Date(a).getTime() > new Date(b).getTime();
+const time = d => new Date(d).getTime();
+const newer = (a, b) => time(a) > time(b);
+const empty = v => v == null || v === '' || (Array.isArray(v) && !v.length);
+
+/**
+ * The same edit on both sides (same time stamp), but one copy is missing details the other has:
+ * this happens when an older version of the app saved it without knowing about a newer field
+ * (e.g. music genres). Fill the gaps here, and send ours up if the cloud copy is the one missing them.
+ * Returns the repaired item, or null when nothing needs doing.
+ */
+export function repairSame(local, remote) {
+  const out = { ...local };
+  let changed = false, cloudMissing = false;
+  for (const f of new Set([...EXTRA_FIELDS, ...Object.keys(remote), ...Object.keys(local)])) {
+    if (f === 'dirty' || f === 'deleted' || f === 'updated_at' || f === 'photo') continue;
+    const l = local[f], r = remote[f];
+    if (empty(l) && !empty(r)) { out[f] = r; changed = true; }
+    else if (!empty(l) && empty(r)) cloudMissing = true;
+  }
+  if (changed && out.photos?.length) out.photo = out.photos[0];
+  if (cloudMissing && !local.dirty) { out.dirty = true; changed = true; }
+  return changed ? out : null;
+}
+
+// Raised when a release needs every device to read the whole collection again once.
+const SYNC_VERSION = 2;
 
 let running = null;
 export function syncNow() {
@@ -156,8 +188,9 @@ async function doSync() {
     const base = `${cfg.url}/rest/v1/${TABLE}`;
     let changed = 0;
 
-    // 1. Pull changes from the cloud
-    let cursor = (await db.getMeta('lastPull')) || '1970-01-01T00:00:00Z';
+    // 1. Pull changes from the cloud (everything, once, after an update that needs it)
+    const fullPull = (await db.getMeta('syncVersion')) !== SYNC_VERSION;
+    let cursor = (!fullPull && (await db.getMeta('lastPull'))) || '1970-01-01T00:00:00Z';
     for (;;) {
       const url = `${base}?select=*&server_updated_at=gt.${encodeURIComponent(cursor)}&order=server_updated_at.asc&limit=${PULL_PAGE}`;
       const res = await fetch(url, { headers: h });
@@ -167,6 +200,10 @@ async function doSync() {
       for (const row of rows) {
         const local = await db.getItem(row.id);
         if (!local || newer(row.updated_at, local.updated_at)) updates.push(fromRow(row));
+        else if (time(row.updated_at) === time(local.updated_at)) {
+          const fixed = repairSame(local, fromRow(row));
+          if (fixed) updates.push(fixed);
+        }
       }
       if (updates.length) { await db.putItems(updates); changed += updates.length; }
       if (rows.length) {
@@ -199,6 +236,7 @@ async function doSync() {
       await db.putItems(done);
     }
 
+    if (fullPull) await db.setMeta('syncVersion', SYNC_VERSION);
     await db.setMeta('lastSync', new Date().toISOString());
     emit('synced', { changed });
     return { changed };
