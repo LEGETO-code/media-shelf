@@ -96,24 +96,48 @@ export const featuresUpToDate = f => f && f.v === FEATURE_VERSION;
 let kernel;
 const homographyKernel = () => (kernel ||= new window.jsfeat.motion_model.homography2d());
 
-const POP = new Uint8Array(256).map((_, i) => { let c = 0, x = i; while (x) { c += x & 1; x >>= 1; } return c; });
+// Each corner's description is 32 bytes; they are compared 4 bytes at a time (8 numbers),
+// counting the bits that differ. Same answers as byte by byte, several times faster.
+const wordViews = new WeakMap();
+function words(desc) {
+  let w = wordViews.get(desc);
+  if (!w) {
+    w = desc.byteOffset % 4 ? new Uint32Array(desc.slice().buffer) : new Uint32Array(desc.buffer, desc.byteOffset, desc.length >> 2);
+    wordViews.set(desc, w);
+  }
+  return w;
+}
 
-/** Number of consistent matching points between a query and a reference (0 = no match). */
-export function matchScore(query, ref) {
-  const J = window.jsfeat;
-  if (!query.n || !ref.n) return 0;
-  const qd = query.desc, rd = ref.desc;
+// Closest and second-closest reference corner for one corner of the photo (results in nnBest / nnSecond / nnJ).
+// Corners 80 or more bits apart never count as a match (the tests below need under 60-64, or under
+// 75-80% of the second best), so the search gives up on those early. The answers are the same.
+const FAR = 80;
+let nnBest = FAR, nnSecond = FAR, nnJ = -1;
+function nearest(qw, qo, rw, rn) {
+  let best = FAR, second = FAR, bestJ = -1;
+  for (let j = 0, ro = 0; j < rn; j++, ro += 8) {
+    let dist = 0;
+    for (let k = 0; k < 8; k++) {
+      let v = qw[qo + k] ^ rw[ro + k];
+      v -= (v >>> 1) & 0x55555555;
+      v = (v & 0x33333333) + ((v >>> 2) & 0x33333333);
+      dist += Math.imul((v + (v >>> 4)) & 0x0F0F0F0F, 0x01010101) >>> 24;
+      if (dist >= second) break; // can't be one of the two closest any more
+    }
+    if (dist < best) { second = best; best = dist; bestJ = j; } else if (dist < second) second = dist;
+  }
+  nnBest = best; nnSecond = second; nnJ = bestJ;
+}
+
+// Pairs of points that look alike in the photo and the reference.
+function pairs(query, ref) {
+  const qw = words(query.desc), rw = words(ref.desc);
   const from = [], to = [];
   const usedRef = new Map();
   for (let i = 0; i < query.n; i++) {
-    let best = 999, second = 999, bestJ = -1;
-    const qo = i * 32;
-    for (let j = 0; j < ref.n; j++) {
-      const ro = j * 32; let dist = 0;
-      for (let k = 0; k < 32 && dist < second; k++) dist += POP[qd[qo + k] ^ rd[ro + k]];
-      if (dist < best) { second = best; best = dist; bestJ = j; } else if (dist < second) second = dist;
-    }
-    if (bestJ >= 0 && best < 64 && best < 0.8 * second) {
+    nearest(qw, i * 8, rw, ref.n);
+    const best = nnBest, bestJ = nnJ;
+    if (bestJ >= 0 && best < 64 && best < 0.8 * nnSecond) {
       const prev = usedRef.get(bestJ);
       if (prev !== undefined && prev.d <= best) continue;
       usedRef.set(bestJ, { d: best, i: from.length });
@@ -121,6 +145,12 @@ export function matchScore(query, ref) {
       to.push({ x: ref.pts[bestJ * 2], y: ref.pts[bestJ * 2 + 1] });
     }
   }
+  return { from, to };
+}
+
+// How many of those pairs agree on one consistent placement of the cover (the rest are chance look-alikes).
+function consistent({ from, to }) {
+  const J = window.jsfeat;
   const count = from.length;
   if (count < 8) return 0;
   const model = new J.matrix_t(3, 3, J.F32_t | J.C1_t);
@@ -132,17 +162,19 @@ export function matchScore(query, ref) {
   return inliers;
 }
 
+/** Number of consistent matching points between a query and a reference (0 = no match). */
+export function matchScore(query, ref) {
+  if (!query.n || !ref.n) return 0;
+  return consistent(pairs(query, ref));
+}
+
 // Quick first pass: how many of a small sample of the photo's points have a clear partner.
 function quickScore(qd, idx, ref) {
-  const rd = ref.desc; let good = 0;
+  const qw = words(qd), rw = words(ref.desc);
+  let good = 0;
   for (const i of idx) {
-    let best = 999, second = 999; const qo = i * 32;
-    for (let j = 0; j < ref.n; j++) {
-      const ro = j * 32; let dist = 0;
-      for (let k = 0; k < 32 && dist < second; k++) dist += POP[qd[qo + k] ^ rd[ro + k]];
-      if (dist < best) { second = best; best = dist; } else if (dist < second) second = dist;
-    }
-    if (best < 60 && best < 0.75 * second) good++;
+    nearest(qw, i * 8, rw, ref.n);
+    if (nnBest < 60 && nnBest < 0.75 * nnSecond) good++;
   }
   return good;
 }
@@ -156,7 +188,8 @@ export const POSSIBLE = 14; // matching points for "possibly"
  */
 export async function findMatches(query, refs, onProgress) {
   await loadJsfeat();
-  const sample = []; const step = Math.max(1, Math.floor(query.n / 180));
+  // ~120 of the photo's points are enough to pick the likely covers (tested: same results as 180, half the time).
+  const sample = []; const step = Math.max(1, Math.floor(query.n / 120));
   for (let i = 0; i < query.n; i += step) sample.push(i);
   const quick = [];
   for (let r = 0; r < refs.length; r++) {
@@ -165,8 +198,15 @@ export async function findMatches(query, refs, onProgress) {
   }
   quick.sort((a, b) => b.q - a.q);
   const shortlist = quick.slice(0, 8).filter(x => x.q >= 3);
-  // The final check involves some randomness, so a borderline result is checked again.
-  const confirmed = r => { let best = 0; for (let t = 0; t < 3 && best < STRONG; t++) best = Math.max(best, matchScore(query, refs[r].f)); return best; };
+  // The final check involves some randomness, so a borderline result is checked again
+  // (the look-alike pairs are found once; only the placement check is repeated).
+  const confirmed = r => {
+    if (!query.n || !refs[r].f.n) return 0;
+    const p = pairs(query, refs[r].f);
+    let best = 0;
+    for (let t = 0; t < 3 && best < STRONG; t++) best = Math.max(best, consistent(p));
+    return best;
+  };
   return shortlist.map(({ r }) => ({ key: refs[r].key, score: confirmed(r) }))
     .filter(x => x.score >= POSSIBLE).sort((a, b) => b.score - a.score);
 }

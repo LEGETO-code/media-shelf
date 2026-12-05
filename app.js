@@ -5,7 +5,7 @@ import { openScanner, readText, fileToCanvas } from './scanner.js';
 import { editPhoto } from './editor.js';
 import { extractFeatures, featuresUpToDate, findMatches, STRONG, FEATURE_VERSION } from './match.js';
 
-const APP_VERSION = '2.5.2';
+const APP_VERSION = '2.5.3';
 const CATEGORIES = ['Movies', 'Music', 'Audiobooks'];
 // The stored value stays "Movies" so older copies of the app and synced data keep working; it is shown as "Film & TV".
 const CATEGORY_LABEL = { Movies: 'Film & TV', Music: 'Music', Audiobooks: 'Audiobooks' };
@@ -130,7 +130,10 @@ function findDuplicates({ id, title, format, barcode }) {
 }
 
 // ---------- picture fingerprints (for "Do I already have it?") ----------
-const featureCache = new Map();
+// Only a small note per picture is kept in memory (is it done? for which picture?); the fingerprints
+// themselves stay in storage and are read when a scan needs them.
+const featureMeta = new Map(); // key -> { sig, v, failed }
+const metaOf = rec => rec && { sig: rec.sig, v: rec.v, failed: rec.failed };
 const imgSig = src => `${src.length}:${src.slice(-24)}`;
 const refImages = item => [item.photos?.[0], item.cover].filter((v, n, a) => v && a.indexOf(v) === n);
 
@@ -146,39 +149,59 @@ async function loadImage(src) {
 const RETRY_FAILED = 7 * 24 * 3600 * 1000;
 const fresh = (rec, sig) => rec && rec.sig === sig && featuresUpToDate(rec) && !(rec.failed && Date.now() - rec.failed > RETRY_FAILED);
 
-async function cachedFeature(key) {
-  let rec = featureCache.get(key);
-  if (!rec) { rec = await db.getFeature(key); if (rec) featureCache.set(key, rec); }
-  return rec;
+// Read the notes for all pictures in one go (once per session).
+let metaLoaded = false;
+async function loadFeatureMeta() {
+  if (metaLoaded) return;
+  for (const rec of await db.allFeatures()) featureMeta.set(rec.key, metaOf(rec));
+  metaLoaded = true;
 }
 
-async function featureFor(item, n, src) {
+// Make (and store) the fingerprint of one picture. Returns the full fingerprint, or null when offline.
+async function makeFeature(item, n, src) {
   const key = `${item.id}:${n}`, sig = imgSig(src);
-  let rec = await cachedFeature(key);
-  if (fresh(rec, sig)) return rec;
   if (!src.startsWith('data:') && !navigator.onLine) return null; // try again when online
+  let rec;
   try {
     rec = { key, item: item.id, sig, ...(await extractFeatures(await loadImage(src), 'ref')) };
   } catch {
     rec = { key, item: item.id, sig, v: FEATURE_VERSION, n: 0, desc: new Uint8Array(0), pts: new Float32Array(0), failed: Date.now() };
   }
-  featureCache.set(key, rec);
+  featureMeta.set(key, metaOf(rec));
   await db.putFeature(rec).catch(() => {});
   return rec;
 }
 
 async function buildIndex(onProgress) {
   const items = live().filter(i => refImages(i).length);
+  const stored = new Map((await db.allFeatures()).map(r => [r.key, r])); // one read for all of them
   const refs = [];
   for (let k = 0; k < items.length; k++) {
     const imgs = refImages(items[k]);
     for (let n = 0; n < imgs.length; n++) {
-      const f = await featureFor(items[k], n, imgs[n]);
+      const key = `${items[k].id}:${n}`;
+      let f = stored.get(key);
+      if (!fresh(f, imgSig(imgs[n]))) f = await makeFeature(items[k], n, imgs[n]);
       if (f?.n) refs.push({ key: items[k].id, f });
     }
     onProgress?.(k + 1, items.length);
   }
   return refs;
+}
+
+// Background work waits until you haven't scrolled, tapped or typed for a moment.
+let lastInput = 0;
+['scroll', 'wheel', 'touchstart', 'pointerdown', 'keydown'].forEach(t =>
+  addEventListener(t, () => { lastInput = performance.now(); }, { passive: true, capture: true }));
+function whenQuiet(ms = 1500) {
+  return new Promise(resolve => {
+    const check = () => {
+      const left = lastInput + ms - performance.now();
+      if (left > 0) return setTimeout(check, left + 30);
+      if (window.requestIdleCallback) requestIdleCallback(() => resolve(), { timeout: 1000 }); else resolve();
+    };
+    check();
+  });
 }
 
 // Prepare fingerprints quietly in the background, so scanning is quick.
@@ -187,18 +210,19 @@ async function warmFeatures() {
   if (warming) return;
   warming = true;
   try {
+    await loadFeatureMeta();
     for (const item of live()) {
       const imgs = refImages(item);
       for (let n = 0; n < imgs.length; n++) {
-        if (document.visibilityState !== 'visible' || document.querySelector('#scanDialog[open]')) return;
-        if (fresh(await cachedFeature(`${item.id}:${n}`), imgSig(imgs[n]))) continue;
+        if (fresh(featureMeta.get(`${item.id}:${n}`), imgSig(imgs[n]))) continue;
         // Wait for a quiet moment, so scrolling and typing stay smooth.
-        await new Promise(r => (window.requestIdleCallback ? requestIdleCallback(r, { timeout: 3000 }) : setTimeout(r, 200)));
-        await featureFor(item, n, imgs[n]);
+        await whenQuiet();
+        if (document.visibilityState !== 'visible' || document.querySelector('dialog[open]')) return;
+        await makeFeature(item, n, imgs[n]);
       }
     }
     const valid = new Set(live().flatMap(i => refImages(i).map((_, n) => `${i.id}:${n}`)));
-    for (const key of await db.allFeatureKeys()) if (!valid.has(key)) { featureCache.delete(key); await db.deleteFeature(key); }
+    for (const key of featureMeta.keys()) if (!valid.has(key)) { featureMeta.delete(key); await db.deleteFeature(key); }
   } catch (err) { console.warn('Preparing pictures', err); } finally { warming = false; }
 }
 const scheduleWarm = (ms = 3000) => setTimeout(() => (window.requestIdleCallback || setTimeout)(() => warmFeatures()), ms);
@@ -250,7 +274,8 @@ function filtered() {
   const by = {
     title: byTitle,
     recent: (a, b) => (b.created_at || '').localeCompare(a.created_at || ''),
-    creator: (a, b) => byKey(a.creator, b.creator) || byTitle(a, b),
+    // Items with no artist / director / author go to the end, not the top.
+    creator: (a, b) => (!a.creator - !b.creator) || byKey(a.creator, b.creator) || byTitle(a, b),
     year: (a, b) => (b.year || 0) - (a.year || 0) || byTitle(a, b),
     format: (a, b) => (a.format || '').localeCompare(b.format || '') || byTitle(a, b),
   }[state.sort] || byTitle;
@@ -317,6 +342,37 @@ function renderLabelFilters(viewItems) {
   $('#datalistCollections').innerHTML = [...new Set(live().map(i => i.collection).filter(Boolean))].sort().map(c => `<option value="${esc(c)}">`).join('');
 }
 
+// Cards are kept and reused while they look the same, so switching tabs or filters (or a sync
+// finishing) only rearranges them: covers aren't loaded and drawn again each time.
+const cardCache = new Map(); // item id -> { html, el }
+function showCards(nodes, card) {
+  const grid = $('#grid');
+  const fresh = [];
+  const els = nodes.map(n => {
+    if (n instanceof Node) return n;
+    const html = card(n).trim();
+    const hit = cardCache.get(n.id);
+    if (hit && hit.html === html) return hit.el;
+    const entry = { html, el: null };
+    cardCache.set(n.id, entry);
+    fresh.push(entry);
+    return entry;
+  });
+  if (fresh.length) {
+    const t = document.createElement('template');
+    t.innerHTML = fresh.map(e => e.html).join('');
+    [...t.content.children].forEach((el, k) => { fresh[k].el = el; });
+  }
+  const list = els.map(e => (e instanceof Node ? e : e.el));
+  const same = list.length === grid.children.length && list.every((el, k) => grid.children[k] === el);
+  if (!same) grid.replaceChildren(...list);
+  // Forget cards of items that were deleted.
+  if (cardCache.size > state.items.length + 50) {
+    const ids = new Set(state.items.map(i => i.id));
+    for (const id of cardCache.keys()) if (!ids.has(id)) cardCache.delete(id);
+  }
+}
+
 function render() {
   const items = live();
   const counts = { owned: items.filter(owned).length, wishlist: items.filter(i => i.status === 'wishlist').length, loaned: items.filter(i => owned(i) && i.loaned_to).length };
@@ -359,20 +415,25 @@ function render() {
         </div>
       </div>
     </button>`;
+  const nodes = [];
   if (grouped) {
     // Each box set / collection under its own heading (the list is already in set order).
-    const groups = [];
-    for (const i of list) {
-      if (!groups.length || groups[groups.length - 1].name !== i.collection) groups.push({ name: i.collection, items: [] });
-      groups[groups.length - 1].items.push(i);
-    }
     const count = n => `${n} ${n === 1 ? 'title' : 'titles'}`;
-    $('#grid').innerHTML = groups.map(g => `
-      <h3 class="group-head">${esc(g.name)} <span>· ${count(g.items.length)}</span></h3>
-      ${g.items.map(card).join('')}`).join('');
-  } else {
-    $('#grid').innerHTML = list.map(card).join('');
-  }
+    let name, head;
+    for (const i of list) {
+      if (!head || name !== i.collection) {
+        name = i.collection;
+        head = document.createElement('h3');
+        head.className = 'group-head';
+        head.dataset.n = 0;
+        nodes.push(head);
+      }
+      head.dataset.n++;
+      head.innerHTML = `${esc(name)} <span>· ${count(+head.dataset.n)}</span>`;
+      nodes.push(i);
+    }
+  } else nodes.push(...list);
+  showCards(nodes, card);
 
   const empty = $('#empty');
   if (!viewItems.length) {
@@ -484,7 +545,9 @@ function openItem(item, prefill = null) {
   state.photos = [...(src.photos || [])];
   state.cover = src.cover || null;
   renderPhotos();
-  if (state.cover?.startsWith('http')) {
+  // A new item's internet cover is saved as a small picture (shop links can stop working).
+  // Existing items are left as they are, so just opening one doesn't change it.
+  if (!item && state.cover?.startsWith('http')) {
     const url = state.cover;
     coverToDataURL(url).then(d => { if (d && state.cover === url) { state.cover = d; renderPhotos(); } });
   }
@@ -961,18 +1024,27 @@ function applyTheme(theme) {
 // Scrolling down hides it to make room for covers; scrolling up even a little brings it back.
 function wireScrollPanel() {
   const head = $('.top'), panel = $('#controls'), mark = $('#controlsTop');
-  const setHead = () => document.documentElement.style.setProperty('--head-h', `${head.offsetHeight}px`);
-  setHead();
-  if (window.ResizeObserver) new ResizeObserver(setHead).observe(head);
+  // Sizes are measured when they change, not on every scroll step.
+  let headH = 0, top = 0, panelH = 0;
+  const measure = () => {
+    headH = head.offsetHeight;
+    top = mark.offsetTop - headH;
+    panelH = panel.offsetHeight;
+    document.documentElement.style.setProperty('--head-h', `${headH}px`);
+  };
+  measure();
+  if (window.ResizeObserver) { const ro = new ResizeObserver(measure); ro.observe(head); ro.observe(panel); }
+  else window.addEventListener('resize', measure);
   let lastY = window.scrollY, travel = 0;
   const update = () => {
     const y = window.scrollY, dy = y - lastY;
     lastY = y;
     if (!dy) return;
+    // iPhone "bounce" at the very bottom moves the page back up a little: not a real scroll up.
+    if (dy < 0 && y + window.innerHeight >= document.documentElement.scrollHeight - 4) return;
     travel = Math.sign(dy) === Math.sign(travel) ? travel + dy : dy; // distance moved in the same direction
-    const top = mark.offsetTop - head.offsetHeight;
     if (y <= top) { panel.classList.remove('reveal', 'hide'); return; } // the panel is in its own place
-    const offScreen = y > top + panel.offsetHeight;
+    const offScreen = y > top + panelH;
     const shown = panel.classList.contains('reveal') && !panel.classList.contains('hide');
     if (travel < -12 && !shown) { panel.classList.remove('hide'); panel.classList.add('reveal'); }
     else if (travel > 24 && shown && offScreen && document.activeElement !== $('#search')) panel.classList.add('hide');

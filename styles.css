@@ -69,10 +69,11 @@ button { cursor: pointer; }
   position: sticky; top: 0; z-index: 5;
   display: flex; align-items: center; justify-content: space-between;
   padding: calc(10px + env(safe-area-inset-top)) max(16px, env(safe-area-inset-right)) 10px max(16px, env(safe-area-inset-left));
-  background: color-mix(in srgb, var(--bg) 88%, transparent);
-  backdrop-filter: saturate(1.4) blur(12px);
-  -webkit-backdrop-filter: saturate(1.4) blur(12px);
+  background: var(--bg); /* solid: blurring the covers behind it cost phones a lot while scrolling */
 }
+/* While a window (item, settings, scanner…) is open, the list behind it doesn't scroll. */
+html:has(dialog[open]) { overflow: hidden; }
+html { scrollbar-gutter: stable; } /* computers: the page doesn't shift sideways when that happens */
 .brand { display: flex; align-items: center; gap: 10px; min-width: 0; }
 h1 { font-size: 22px; margin: 0; letter-spacing: -.02em; white-space: nowrap; }
 .icon-btn {
@@ -144,6 +145,8 @@ h1 { font-size: 22px; margin: 0; letter-spacing: -.02em; white-space: nowrap; }
   transition: transform .12s ease;
 }
 .item:active { transform: scale(.98); }
+/* Cards far off screen are not laid out or drawn until you scroll near them (keeps long lists light). */
+.item { content-visibility: auto; contain-intrinsic-size: auto 300px; }
 .item .thumb {
   aspect-ratio: 1; width: 100%; object-fit: cover; display: block; background: var(--surface-2);
 }

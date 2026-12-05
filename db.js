@@ -75,5 +75,6 @@ export const setMeta = (key, value) => run('meta', 'readwrite', s => s.put(value
 // Picture fingerprints used by "Do I already have it?" (only kept on this device, never synced).
 export const getFeature = key => run('features', 'readonly', s => s.get(key));
 export const putFeature = f => run('features', 'readwrite', s => s.put(f));
+export const allFeatures = () => run('features', 'readonly', s => s.getAll());
 export const allFeatureKeys = () => run('features', 'readonly', s => s.getAllKeys());
 export const deleteFeature = key => run('features', 'readwrite', s => s.delete(key));
