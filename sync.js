@@ -28,11 +28,12 @@ export const isConfigured = cfg => Boolean(cfg.url && cfg.anonKey);
 export const getSession = () => db.getMeta('session');
 
 function headers(cfg, token) {
-  return {
-    apikey: cfg.anonKey,
-    Authorization: 'Bearer ' + (token || cfg.anonKey),
-    'Content-Type': 'application/json',
-  };
+  const h = { apikey: cfg.anonKey, 'Content-Type': 'application/json' };
+  // Newer Supabase "publishable" keys (sb_publishable_…) must not be sent as a Bearer token;
+  // older "anon" keys (eyJ…) may be. A signed-in user's token always goes there.
+  if (token) h.Authorization = 'Bearer ' + token;
+  else if (cfg.anonKey.startsWith('eyJ')) h.Authorization = 'Bearer ' + cfg.anonKey;
+  return h;
 }
 
 async function readError(res, fallback) {

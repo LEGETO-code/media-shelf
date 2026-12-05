@@ -3,6 +3,6 @@
 // They can also be entered inside the app under Settings → Cloud sync.
 // The "anon" key is designed to be public; your data is protected by your login.
 export const DEFAULT_CONFIG = {
-  url: '',      // e.g. 'https://abcdefgh.supabase.co'
-  anonKey: '',  // the long "anon public" key from Supabase → Project Settings → API
+  url: 'https://udsygusciduxzrynezib.supabase.co',
+  anonKey: 'sb_publishable_Sk2GG_3MJCRtaEYof_iQ5w_1O1r62wZ', // publishable key: safe to be public. NEVER put the secret key here.
 };
