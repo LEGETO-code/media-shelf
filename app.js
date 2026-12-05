@@ -4,7 +4,7 @@ import { searchOnline, lookupBarcode, coverToDataURL } from './lookup.js';
 import { openScanner, readText } from './scanner.js';
 import { extractFeatures, featuresUpToDate, findMatches, STRONG } from './match.js';
 
-const APP_VERSION = '2.3.1';
+const APP_VERSION = '2.3.2';
 const CATEGORIES = ['Movies', 'Music', 'Audiobooks'];
 // The stored value stays "Movies" so older copies of the app and synced data keep working; it is shown as "Film & TV".
 const CATEGORY_LABEL = { Movies: 'Film & TV', Music: 'Music', Audiobooks: 'Audiobooks' };
