@@ -38,10 +38,12 @@
 
   <nav class="tabs" id="tabs" aria-label="Categories">
     <button type="button" data-cat="All" class="active">All <span class="count"></span></button>
-    <button type="button" data-cat="Movies">Movies <span class="count"></span></button>
+    <button type="button" data-cat="Movies">Film &amp; TV <span class="count"></span></button>
     <button type="button" data-cat="Music">Music <span class="count"></span></button>
     <button type="button" data-cat="Audiobooks">Audiobooks <span class="count"></span></button>
   </nav>
+
+  <div class="label-filters" id="labelFilters" aria-label="Film &amp; TV filters" hidden></div>
 
   <div class="toolbar">
     <div class="search-wrap">
@@ -52,9 +54,11 @@
     </div>
     <div class="toolbar-row">
       <select id="formatFilter" aria-label="Filter by format"><option value="">All formats</option></select>
+      <select id="collectionFilter" aria-label="Filter by collection" hidden><option value="">All collections</option></select>
       <select id="sort" aria-label="Sort">
         <option value="title">Title A–Z</option>
         <option value="recent">Recently added</option>
+        <option value="collection">Collection</option>
         <option value="creator">Artist / Director / Author</option>
         <option value="year">Year</option>
         <option value="format">Format</option>
@@ -107,11 +111,44 @@
         <div class="field">
           <span>Category</span>
           <div class="segmented" id="categoryField" role="radiogroup" aria-label="Category">
-            <label><input type="radio" name="category" value="Movies" checked><span>Movies</span></label>
+            <label><input type="radio" name="category" value="Movies" checked><span>Film &amp; TV</span></label>
             <label><input type="radio" name="category" value="Music"><span>Music</span></label>
             <label><input type="radio" name="category" value="Audiobooks"><span>Audiobooks</span></label>
           </div>
         </div>
+
+        <fieldset class="film-fields" id="filmFields">
+          <legend class="muted small">Optional. Tap a choice again to clear it.</legend>
+          <div class="field">
+            <span>Type</span>
+            <div class="segmented four" role="radiogroup" aria-label="Type">
+              <label><input type="radio" name="media_type" value="Movie"><span>Movie</span></label>
+              <label><input type="radio" name="media_type" value="TV series"><span>TV series</span></label>
+              <label><input type="radio" name="media_type" value="TV special"><span>TV special</span></label>
+              <label><input type="radio" name="media_type" value="Documentary"><span>Docu&shy;mentary</span></label>
+            </div>
+          </div>
+          <div class="field">
+            <span>Style</span>
+            <div class="segmented" role="radiogroup" aria-label="Style">
+              <label><input type="radio" name="style" value="Live action"><span>Live action</span></label>
+              <label><input type="radio" name="style" value="Animated"><span>Animated</span></label>
+              <label><input type="radio" name="style" value="Anime"><span>Anime</span></label>
+            </div>
+          </div>
+          <div class="field">
+            <span>Audience</span>
+            <div class="segmented two" role="radiogroup" aria-label="Audience">
+              <label><input type="radio" name="audience" value="Kids &amp; family"><span>Kids &amp; family</span></label>
+              <label><input type="radio" name="audience" value="Adults"><span>Adults</span></label>
+            </div>
+          </div>
+          <label class="field">
+            <span>Collection / box set</span>
+            <input name="collection" list="datalistCollections" autocomplete="off" placeholder="e.g. Harry Potter Collection">
+            <datalist id="datalistCollections"></datalist>
+          </label>
+        </fieldset>
 
         <div class="field">
           <span>I…</span>

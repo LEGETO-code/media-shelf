@@ -15,6 +15,7 @@ A free app for cataloguing your physical media (DVD, Blu-ray, 4K UHD, VHS, Laser
   - Up to 4 photos per item.
   - A warning when you add something you already have.
   - **Export to a spreadsheet** (Excel/CSV).
+- **Version 2.2:** Movies is now **Film & TV**, with optional labels: **Type** (movie, TV series, TV special, documentary), **Style** (live action, animated, anime), **Audience** (kids & family, adults) and **Collection / box set**. Filter by any of them with the chips above the list, or sort by collection to keep box sets together.
 - Costs nothing. It uses GitHub Pages (free hosting) and Supabase's free plan (sync), with no card, no trial and no subscription.
 
 ## Files

@@ -4,8 +4,18 @@ import { searchOnline, lookupBarcode, coverToDataURL } from './lookup.js';
 import { openScanner, readText } from './scanner.js';
 import { extractFeatures, featuresUpToDate, findMatches, STRONG } from './match.js';
 
-const APP_VERSION = '2.1';
+const APP_VERSION = '2.2';
 const CATEGORIES = ['Movies', 'Music', 'Audiobooks'];
+// The stored value stays "Movies" so older copies of the app and synced data keep working; it is shown as "Film & TV".
+const CATEGORY_LABEL = { Movies: 'Film & TV', Music: 'Music', Audiobooks: 'Audiobooks' };
+const catLabel = c => CATEGORY_LABEL[c] || c;
+// Extra labels for Film & TV. Each is optional; tap a selected choice again to clear it.
+const FILM_LABELS = {
+  media_type: { name: 'Type', options: ['Movie', 'TV series', 'TV special', 'Documentary'] },
+  style: { name: 'Style', options: ['Live action', 'Animated', 'Anime'] },
+  audience: { name: 'Audience', options: ['Kids & family', 'Adults'] },
+};
+const FILM_FIELDS = [...Object.keys(FILM_LABELS), 'collection'];
 const FORMATS = ['DVD', 'Blu-ray', '4K UHD Blu-ray', 'VHS', 'LaserDisc', 'CD', 'Vinyl', 'Cassette', 'MiniDisc', 'MP3 CD'];
 const CREATOR_LABEL = { Movies: 'Director', Music: 'Artist', Audiobooks: 'Author / Narrator' };
 const FORMAT_ICON = { DVD: '📀', 'Blu-ray': '📀', '4K UHD Blu-ray': '📀', LaserDisc: '📀', CD: '💿', 'MP3 CD': '💿', MiniDisc: '💽', VHS: '📼', Cassette: '📼', Vinyl: '🎶' };
@@ -16,6 +26,7 @@ const DETAIL_FIELDS = ['barcode', 'edition', 'condition', 'price', 'purchase_dat
 const $ = sel => document.querySelector(sel);
 const state = {
   items: [], view: 'owned', category: 'All', format: '', query: '',
+  labels: { media_type: '', style: '', audience: '' }, collection: '',
   sort: localStorage.getItem('sort') || 'title',
   editing: null, photos: [], cover: null, prefill: null,
 };
@@ -206,8 +217,14 @@ function filtered() {
   const list = live().filter(i => inView(i) &&
     (state.category === 'All' || i.category === state.category) &&
     (!state.format || i.format === state.format) &&
-    (!q || norm(`${i.title} ${i.creator} ${i.format} ${i.year ?? ''} ${i.notes} ${i.barcode ?? ''} ${i.edition ?? ''} ${i.location ?? ''} ${i.loaned_to ?? ''}`).includes(q)));
+    Object.entries(state.labels).every(([f, v]) => !v || i[f] === v) &&
+    (!state.collection || i.collection === state.collection) &&
+    (!q || norm(`${i.title} ${i.creator} ${i.format} ${i.year ?? ''} ${i.notes} ${i.barcode ?? ''} ${i.edition ?? ''} ${i.location ?? ''} ${i.loaned_to ?? ''} ${i.collection ?? ''} ${i.media_type ?? ''} ${i.style ?? ''} ${i.audience ?? ''}`).includes(q)));
+  const byTitle = (a, b) => sortKey(a.title).localeCompare(sortKey(b.title));
   const by = {
+    // Box sets together, in release order; items without a collection come after.
+    collection: (a, b) => (!a.collection - !b.collection) || sortKey(a.collection).localeCompare(sortKey(b.collection)) ||
+      (a.collection ? (a.year || 9999) - (b.year || 9999) : 0) || byTitle(a, b),
     title: (a, b) => sortKey(a.title).localeCompare(sortKey(b.title)),
     recent: (a, b) => (b.created_at || '').localeCompare(a.created_at || ''),
     creator: (a, b) => sortKey(a.creator).localeCompare(sortKey(b.creator)) || sortKey(a.title).localeCompare(sortKey(b.title)),
@@ -221,6 +238,32 @@ function thumbHTML(i, cls = 'thumb') {
   const img = imageOf(i);
   return img ? `<img class="${cls}" src="${esc(img)}" alt="" loading="lazy">`
     : `<div class="${cls} placeholder noimg" aria-hidden="true">${FORMAT_ICON[i.format] || CATEGORY_ICON[i.category] || '💿'}</div>`;
+}
+
+// Film & TV filter chips (Type / Style / Audience) and the Collection picker.
+function renderLabelFilters(viewItems) {
+  const films = viewItems.filter(i => i.category === 'Movies');
+  const show = state.category !== 'Music' && state.category !== 'Audiobooks' && films.some(i => FILM_FIELDS.some(f => i[f]));
+  const box = $('#labelFilters');
+  box.hidden = !show;
+  if (!show) {
+    state.labels = { media_type: '', style: '', audience: '' }; state.collection = '';
+  } else {
+    // Count what each chip would show, given the other chips already chosen.
+    const countFor = (field, value) => films.filter(i => i[field] === value &&
+      Object.entries(state.labels).every(([f, v]) => f === field || !v || i[f] === v)).length;
+    box.innerHTML = Object.entries(FILM_LABELS).map(([field, { name, options }]) => {
+      const chips = options.map(o => [o, countFor(field, o)]).filter(([o, n]) => n || state.labels[field] === o);
+      return chips.length ? `<div class="chip-group" role="group" aria-label="${esc(name)}">${chips.map(([o, n]) =>
+        `<button type="button" class="chip${state.labels[field] === o ? ' active' : ''}" data-field="${field}" data-value="${esc(o)}" aria-pressed="${state.labels[field] === o}">${esc(o)} <span class="count">${n}</span></button>`).join('')}</div>` : '';
+    }).join('');
+  }
+  const collections = [...new Set(films.map(i => i.collection).filter(Boolean))].sort((a, b) => sortKey(a).localeCompare(sortKey(b)));
+  if (state.collection && !collections.includes(state.collection)) state.collection = '';
+  const sel = $('#collectionFilter');
+  sel.hidden = !show || !collections.length;
+  sel.innerHTML = `<option value="">All collections</option>` + collections.map(c => `<option${c === state.collection ? ' selected' : ''}>${esc(c)}</option>`).join('');
+  $('#datalistCollections').innerHTML = [...new Set(live().map(i => i.collection).filter(Boolean))].sort().map(c => `<option value="${esc(c)}">`).join('');
 }
 
 function render() {
@@ -240,6 +283,7 @@ function render() {
   const formats = [...new Set(viewItems.map(i => i.format).filter(Boolean))].sort();
   if (state.format && !formats.includes(state.format)) state.format = '';
   $('#formatFilter').innerHTML = '<option value="">All formats</option>' + formats.map(f => `<option${f === state.format ? ' selected' : ''}>${esc(f)}</option>`).join('');
+  renderLabelFilters(viewItems);
 
   const list = filtered();
   $('#grid').innerHTML = list.map(i => `
@@ -248,8 +292,13 @@ function render() {
       <div class="info">
         <div class="title">${esc(i.title)}</div>
         <div class="creator">${esc([i.creator, i.year].filter(Boolean).join(' · ')) || '&nbsp;'}</div>
+        ${i.collection ? `<div class="collection">${esc(i.collection)}</div>` : ''}
         <div class="tags">
-          <span class="tag">${esc(i.format || '—')}</span><span class="tag cat-${esc(i.category)}">${esc(i.category)}</span>
+          <span class="tag">${esc(i.format || '—')}</span>
+          ${i.category === 'Movies' && (i.media_type || i.style || i.audience)
+            ? [i.media_type, i.style].filter(Boolean).map(t => `<span class="tag cat-Movies">${esc(t)}</span>`).join('') +
+              (i.audience ? `<span class="tag aud-${i.audience === 'Adults' ? 'adults' : 'kids'}">${esc(i.audience)}</span>` : '')
+            : `<span class="tag cat-${esc(i.category)}">${esc(catLabel(i.category))}</span>`}
           ${i.loaned_to && owned(i) ? `<span class="tag loan">Lent to ${esc(i.loaned_to)}</span>` : ''}
         </div>
       </div>
@@ -299,6 +348,23 @@ function renderPhotos() {
 
 function updateCreatorLabel() {
   $('#creatorLabel').textContent = CREATOR_LABEL[form.category.value] || 'Creator';
+  $('#filmFields').hidden = form.category.value !== 'Movies';
+}
+
+// Film & TV label radios can be cleared by tapping the selected one again.
+const lastChecked = {};
+function setFilmLabels(src) {
+  Object.keys(FILM_LABELS).forEach(f => {
+    form.querySelectorAll(`input[name=${f}]`).forEach(r => { r.checked = r.value === src[f]; });
+    lastChecked[f] = src[f] || '';
+  });
+  form.collection.value = src.collection || '';
+}
+function onFilmLabelClick(e) {
+  const r = e.target.closest('input[type=radio]');
+  if (!r || !(r.name in FILM_LABELS)) return;
+  if (lastChecked[r.name] === r.value) { r.checked = false; lastChecked[r.name] = ''; }
+  else lastChecked[r.name] = r.value;
 }
 
 function setRadio(name, value) {
@@ -337,6 +403,7 @@ function openItem(item, prefill = null) {
   form.creator.value = src.creator || '';
   form.year.value = src.year || '';
   form.notes.value = src.notes || '';
+  setFilmLabels(item ? src : { media_type: 'Movie', ...src });
   DETAIL_FIELDS.forEach(f => { form[f].value = src[f] ?? ''; });
   $('#moreDetails').open = DETAIL_FIELDS.slice(0, 6).some(f => src[f]);
   $('#loanDetails').open = !!src.loaned_to;
@@ -384,6 +451,9 @@ async function saveItem(e) {
     dirty: true,
   };
   DETAIL_FIELDS.forEach(f => { item[f] = form[f].value.trim() || null; });
+  const film = item.category === 'Movies';
+  Object.keys(FILM_LABELS).forEach(f => { item[f] = film ? (form.querySelector(`input[name=${f}]:checked`)?.value || null) : null; });
+  item.collection = film ? (form.collection.value.trim() || null) : null;
   item.barcode = barcode || null;
   if (item.loaned_to && !item.loaned_date) item.loaned_date = today();
   if (!item.loaned_to) item.loaned_date = null;
@@ -630,7 +700,7 @@ async function fillConfigInputs() {
 
 async function refreshSettings() {
   const items = live().filter(owned);
-  const byCat = CATEGORIES.map(c => [c, items.filter(i => i.category === c).length]);
+  const byCat = CATEGORIES.map(c => [catLabel(c), items.filter(i => i.category === c).length]);
   const byFormat = Object.entries(items.reduce((m, i) => (m[i.format] = (m[i.format] || 0) + 1, m), {})).sort((a, b) => b[1] - a[1]);
   const wish = live().length - items.length;
   const lent = items.filter(i => i.loaned_to).length;
@@ -695,7 +765,8 @@ async function exportBackup() {
 
 async function exportCSV() {
   const cols = [
-    ['Title', i => i.title], ['Artist / Director / Author', i => i.creator], ['Category', i => i.category], ['Format', i => i.format],
+    ['Title', i => i.title], ['Artist / Director / Author', i => i.creator], ['Category', i => catLabel(i.category)], ['Format', i => i.format],
+    ['Type', i => i.media_type], ['Style', i => i.style], ['Audience', i => i.audience], ['Collection', i => i.collection],
     ['Year', i => i.year], ['Status', i => (i.status === 'wishlist' ? 'Wishlist' : 'Owned')], ['Barcode', i => i.barcode],
     ['Edition', i => i.edition], ['Condition', i => i.condition], ['Price paid', i => i.price], ['Date bought', i => i.purchase_date],
     ['Where kept', i => i.location], ['Lent to', i => i.loaned_to], ['Lent since', i => i.loaned_date], ['Notes', i => i.notes],
@@ -767,6 +838,14 @@ function wire() {
   $('#search').addEventListener('input', e => { state.query = e.target.value; render(); });
   $('#scanSearchBtn').addEventListener('click', checkByCamera);
   $('#formatFilter').addEventListener('change', e => { state.format = e.target.value; render(); });
+  $('#collectionFilter').addEventListener('change', e => { state.collection = e.target.value; render(); });
+  $('#labelFilters').addEventListener('click', e => {
+    const c = e.target.closest('.chip'); if (!c) return;
+    const f = c.dataset.field;
+    state.labels[f] = state.labels[f] === c.dataset.value ? '' : c.dataset.value;
+    render();
+  });
+  $('#filmFields').addEventListener('click', onFilmLabelClick);
   $('#sort').value = state.sort;
   $('#sort').addEventListener('change', e => { state.sort = e.target.value; localStorage.setItem('sort', state.sort); render(); });
   $('#grid').addEventListener('click', e => {
