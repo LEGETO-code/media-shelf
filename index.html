@@ -147,6 +147,20 @@
           </label>
         </fieldset>
 
+        <fieldset class="film-fields" id="musicFields" hidden>
+          <legend class="muted small">Optional</legend>
+          <label class="field">
+            <span>Genre</span>
+            <input name="genre" list="datalistGenres" autocomplete="off" placeholder="e.g. Pop, Jazz & Swing, Christmas">
+            <datalist id="datalistGenres"></datalist>
+          </label>
+          <label class="field">
+            <span>Genre detail</span>
+            <input name="subgenre" list="datalistSubgenres" autocomplete="off" placeholder="e.g. Vocal Jazz / Swing">
+            <datalist id="datalistSubgenres"></datalist>
+          </label>
+        </fieldset>
+
         <div class="field">
           <span>I…</span>
           <div class="segmented two" id="statusField" role="radiogroup" aria-label="Status">

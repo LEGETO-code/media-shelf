@@ -69,6 +69,7 @@ async function itunesSearch(query, category) {
     year: year(r.releaseDate),
     cover: bigArt(r.artworkUrl100),
     category: category || (r.kind === 'feature-movie' ? 'Movies' : r.wrapperType === 'audiobook' ? 'Audiobooks' : 'Music'),
+    subgenre: r.primaryGenreName || null,
     source: 'iTunes',
   })).filter(r => r.title);
 }
