@@ -121,8 +121,7 @@ h1 { font-size: 22px; margin: 0; letter-spacing: -.02em; white-space: nowrap; }
 .grid {
   display: grid; gap: 12px;
   grid-template-columns: repeat(auto-fill, minmax(150px, 1fr));
-  padding: 0 max(16px, env(safe-area-inset-left));
-  max-width: 1400px;
+  padding: 0 max(16px, env(safe-area-inset-left)) 96px;
 }
 @media (min-width: 720px) { .grid { grid-template-columns: repeat(auto-fill, minmax(190px, 1fr)); gap: 16px; } }
 .item {
