@@ -5,7 +5,7 @@ import { openScanner, readText, fileToCanvas } from './scanner.js';
 import { editPhoto } from './editor.js';
 import { extractFeatures, featuresUpToDate, findMatches, STRONG, FEATURE_VERSION } from './match.js';
 
-const APP_VERSION = '2.5.0';
+const APP_VERSION = '2.5.1';
 const CATEGORIES = ['Movies', 'Music', 'Audiobooks'];
 // The stored value stays "Movies" so older copies of the app and synced data keep working; it is shown as "Film & TV".
 const CATEGORY_LABEL = { Movies: 'Film & TV', Music: 'Music', Audiobooks: 'Audiobooks' };
@@ -957,37 +957,68 @@ function applyTheme(theme) {
   if (radio) radio.checked = true;
 }
 
+// ---------- the panel at the top ----------
+// Scrolling down hides it to make room for covers; scrolling up even a little brings it back.
+function wireScrollPanel() {
+  const head = $('.top'), panel = $('#controls'), mark = $('#controlsTop');
+  const setHead = () => document.documentElement.style.setProperty('--head-h', `${head.offsetHeight}px`);
+  setHead();
+  if (window.ResizeObserver) new ResizeObserver(setHead).observe(head);
+  let lastY = window.scrollY, travel = 0;
+  const update = () => {
+    const y = window.scrollY, dy = y - lastY;
+    lastY = y;
+    if (!dy) return;
+    travel = Math.sign(dy) === Math.sign(travel) ? travel + dy : dy; // distance moved in the same direction
+    const top = mark.offsetTop - head.offsetHeight;
+    if (y <= top) { panel.classList.remove('reveal', 'hide'); return; } // the panel is in its own place
+    const offScreen = y > top + panel.offsetHeight;
+    const shown = panel.classList.contains('reveal') && !panel.classList.contains('hide');
+    if (travel < -12 && !shown) { panel.classList.remove('hide'); panel.classList.add('reveal'); }
+    else if (travel > 24 && shown && offScreen && document.activeElement !== $('#search')) panel.classList.add('hide');
+  };
+  window.addEventListener('scroll', update, { passive: true });
+  panel.addEventListener('animationend', e => { if (e.animationName === 'panelUp') panel.classList.remove('reveal', 'hide'); });
+  $('.top h1').addEventListener('click', () => window.scrollTo({ top: 0, behavior: 'smooth' }));
+}
+
+// After changing what's shown, start the list from the beginning (not halfway down an old list).
+function toResults() {
+  if (window.scrollY > $('#controlsTop').offsetTop) window.scrollTo({ top: 0 });
+}
+
 // ---------- wiring ----------
 function wire() {
+  wireScrollPanel();
   applyTheme(localStorage.getItem('theme'));
   $('#themeChoice').addEventListener('change', e => applyTheme(e.target.value));
   $('#views').addEventListener('click', e => {
     const b = e.target.closest('button'); if (!b) return;
-    state.view = b.dataset.view; render();
+    state.view = b.dataset.view; render(); toResults();
   });
   $('#tabs').addEventListener('click', e => {
     const b = e.target.closest('button'); if (!b) return;
-    state.category = b.dataset.cat; render();
+    state.category = b.dataset.cat; render(); toResults();
   });
   // Wait for a short pause in typing before redrawing, so typing stays smooth on phones.
   let searchTimer;
   $('#search').addEventListener('input', e => {
     clearTimeout(searchTimer);
-    searchTimer = setTimeout(() => { state.query = e.target.value; render(); }, e.target.value ? 120 : 0);
+    searchTimer = setTimeout(() => { state.query = e.target.value; render(); toResults(); }, e.target.value ? 120 : 0);
   });
   $('#scanSearchBtn').addEventListener('click', checkByCamera);
-  $('#formatFilter').addEventListener('change', e => { state.format = e.target.value; render(); });
+  $('#formatFilter').addEventListener('change', e => { state.format = e.target.value; render(); toResults(); });
   $('#labelFilters').addEventListener('click', e => {
     const c = e.target.closest('.chip'); if (!c) return;
-    if (c.dataset.toggle === 'inSet') { state.inSet = !state.inSet; window.scrollTo(0, 0); return render(); }
-    if (c.dataset.genre) { state.genre = state.genre === c.dataset.genre ? '' : c.dataset.genre; return render(); }
+    if (c.dataset.toggle === 'inSet') { state.inSet = !state.inSet; render(); return toResults(); }
+    if (c.dataset.genre) { state.genre = state.genre === c.dataset.genre ? '' : c.dataset.genre; render(); return toResults(); }
     const f = c.dataset.field;
     state.labels[f] = state.labels[f] === c.dataset.value ? '' : c.dataset.value;
-    render();
+    render(); toResults();
   });
   $('#filmFields').addEventListener('click', onFilmLabelClick);
   $('#sort').value = state.sort;
-  $('#sort').addEventListener('change', e => { state.sort = e.target.value; localStorage.setItem('sort', state.sort); render(); });
+  $('#sort').addEventListener('change', e => { state.sort = e.target.value; localStorage.setItem('sort', state.sort); render(); toResults(); });
   $('#grid').addEventListener('click', e => {
     const card = e.target.closest('.item'); if (!card) return;
     openItem(state.items.find(i => i.id === card.dataset.id));
