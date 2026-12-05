@@ -4,7 +4,7 @@ import { searchOnline, lookupBarcode, coverToDataURL } from './lookup.js';
 import { openScanner, readText } from './scanner.js';
 import { extractFeatures, featuresUpToDate, findMatches, STRONG } from './match.js';
 
-const APP_VERSION = '2.4';
+const APP_VERSION = '2.4.1';
 const CATEGORIES = ['Movies', 'Music', 'Audiobooks'];
 // The stored value stays "Movies" so older copies of the app and synced data keep working; it is shown as "Film & TV".
 const CATEGORY_LABEL = { Movies: 'Film & TV', Music: 'Music', Audiobooks: 'Audiobooks' };
@@ -40,6 +40,9 @@ const uuid = () => (crypto.randomUUID ? crypto.randomUUID() :
 const esc = s => String(s ?? '').replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
 const norm = s => String(s ?? '').toLowerCase().normalize('NFD').replace(/[̀-ͯ]/g, '');
 const sortKey = s => norm(s).replace(/[^a-z0-9 ]+/g, ' ').replace(/\s+/g, ' ').trim().replace(/^(the|a|an) /, '');
+// Strict A–Z for display: "The …" files under T, and numbers sort naturally (Book 2 before Book 10).
+const orderKey = s => norm(s).replace(/[^a-z0-9 ]+/g, ' ').replace(/\s+/g, ' ').trim();
+const byKey = (a, b) => orderKey(a).localeCompare(orderKey(b), undefined, { numeric: true });
 const today = () => new Date().toISOString().slice(0, 10);
 const live = () => state.items.filter(i => !i.deleted);
 const owned = i => i.status !== 'wishlist';
@@ -224,16 +227,16 @@ function filtered() {
     (!state.inSet || !!i.collection) &&
     (!state.genre || i.genre === state.genre) &&
     (!q || norm(`${i.title} ${i.creator} ${i.format} ${i.year ?? ''} ${i.notes} ${i.barcode ?? ''} ${i.edition ?? ''} ${i.location ?? ''} ${i.loaned_to ?? ''} ${i.collection ?? ''} ${i.media_type ?? ''} ${i.style ?? ''} ${i.audience ?? ''} ${i.genre ?? ''} ${i.subgenre ?? ''}`).includes(q)));
-  const byTitle = (a, b) => sortKey(a.title).localeCompare(sortKey(b.title));
+  const byTitle = (a, b) => byKey(a.title, b.title);
   // Box sets & collections view: each set together (A–Z), its films in release order.
-  if (state.inSet) return list.sort((a, b) => sortKey(a.collection).localeCompare(sortKey(b.collection)) ||
+  if (state.inSet) return list.sort((a, b) => byKey(a.collection, b.collection) ||
     (a.year || 9999) - (b.year || 9999) || byTitle(a, b));
   const by = {
-    title: (a, b) => sortKey(a.title).localeCompare(sortKey(b.title)),
+    title: byTitle,
     recent: (a, b) => (b.created_at || '').localeCompare(a.created_at || ''),
-    creator: (a, b) => sortKey(a.creator).localeCompare(sortKey(b.creator)) || sortKey(a.title).localeCompare(sortKey(b.title)),
-    year: (a, b) => (b.year || 0) - (a.year || 0) || sortKey(a.title).localeCompare(sortKey(b.title)),
-    format: (a, b) => (a.format || '').localeCompare(b.format || '') || sortKey(a.title).localeCompare(sortKey(b.title)),
+    creator: (a, b) => byKey(a.creator, b.creator) || byTitle(a, b),
+    year: (a, b) => (b.year || 0) - (a.year || 0) || byTitle(a, b),
+    format: (a, b) => (a.format || '').localeCompare(b.format || '') || byTitle(a, b),
   }[state.sort] || byTitle;
   return list.sort(by);
 }
@@ -837,7 +840,7 @@ async function exportCSV() {
     if (/^[=+\-@]/.test(s)) s = "'" + s; // never let a cell act as a formula
     return `"${s.replace(/"/g, '""')}"`;
   };
-  const rows = live().sort((a, b) => sortKey(a.title).localeCompare(sortKey(b.title)));
+  const rows = live().sort((a, b) => byKey(a.title, b.title));
   const csv = [cols.map(c => cell(c[0])).join(','), ...rows.map(i => cols.map(([h, f]) => cell(f(i), h)).join(','))].join('\r\n');
   await saveFile(new Blob(['﻿' + csv], { type: 'text/csv' }), `media-shelf-${today()}.csv`, 'Media Shelf spreadsheet');
 }
