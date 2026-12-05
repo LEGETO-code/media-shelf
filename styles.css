@@ -332,21 +332,12 @@ details.more > .field, details.more > .two-col, details.more > .btn { margin-top
 .film-fields legend { padding: 0 6px; }
 .segmented.four { grid-template-columns: repeat(4, 1fr); }
 .segmented.four span { font-size: 13px; padding: 9px 2px; hyphens: manual; }
-.chip-select {
-  appearance: none; -webkit-appearance: none; cursor: pointer; font: inherit; font-size: 13px; font-weight: 500;
-  padding-right: 28px; max-width: 240px; text-overflow: ellipsis;
-  background-image: linear-gradient(45deg, transparent 50%, currentColor 50%), linear-gradient(135deg, currentColor 50%, transparent 50%);
-  background-position: calc(100% - 15px) 55%, calc(100% - 10px) 55%; background-size: 5px 5px; background-repeat: no-repeat;
-}
-.chip-select.active { background-color: var(--movies); }
-.chip-select option { color: var(--text); background: var(--surface); }
 .group-head {
   grid-column: 1 / -1; margin: 14px 0 -4px; font-size: 17px; display: flex; align-items: baseline; gap: 6px;
   padding-bottom: 6px; border-bottom: 1px solid var(--line);
 }
 .group-head:first-child { margin-top: 0; }
 .group-head span { color: var(--muted); font-weight: 400; font-size: 14px; }
-.group-head.loose { margin-top: 28px; }
 
 .tag.loan { background: color-mix(in srgb, #eab308 22%, transparent); color: var(--text); }
 .tag.wish { background: color-mix(in srgb, var(--accent) 20%, transparent); color: var(--text); }

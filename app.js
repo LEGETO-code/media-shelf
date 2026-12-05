@@ -4,7 +4,7 @@ import { searchOnline, lookupBarcode, coverToDataURL } from './lookup.js';
 import { openScanner, readText } from './scanner.js';
 import { extractFeatures, featuresUpToDate, findMatches, STRONG } from './match.js';
 
-const APP_VERSION = '2.3';
+const APP_VERSION = '2.3.1';
 const CATEGORIES = ['Movies', 'Music', 'Audiobooks'];
 // The stored value stays "Movies" so older copies of the app and synced data keep working; it is shown as "Film & TV".
 const CATEGORY_LABEL = { Movies: 'Film & TV', Music: 'Music', Audiobooks: 'Audiobooks' };
@@ -26,8 +26,8 @@ const DETAIL_FIELDS = ['barcode', 'edition', 'condition', 'price', 'purchase_dat
 const $ = sel => document.querySelector(sel);
 const state = {
   items: [], view: 'owned', category: 'All', format: '', query: '',
-  labels: { media_type: '', style: '', audience: '' }, collection: '',
-  sort: localStorage.getItem('sort') || 'title',
+  labels: { media_type: '', style: '', audience: '' }, inSet: false,
+  sort: ['title', 'recent', 'creator', 'year', 'format'].includes(localStorage.getItem('sort')) ? localStorage.getItem('sort') : 'title',
   editing: null, photos: [], cover: null, prefill: null,
 };
 
@@ -218,19 +218,19 @@ function filtered() {
     (state.category === 'All' || i.category === state.category) &&
     (!state.format || i.format === state.format) &&
     Object.entries(state.labels).every(([f, v]) => !v || i[f] === v) &&
-    (!state.collection || i.collection === state.collection) &&
+    (!state.inSet || !!i.collection) &&
     (!q || norm(`${i.title} ${i.creator} ${i.format} ${i.year ?? ''} ${i.notes} ${i.barcode ?? ''} ${i.edition ?? ''} ${i.location ?? ''} ${i.loaned_to ?? ''} ${i.collection ?? ''} ${i.media_type ?? ''} ${i.style ?? ''} ${i.audience ?? ''}`).includes(q)));
   const byTitle = (a, b) => sortKey(a.title).localeCompare(sortKey(b.title));
+  // Box sets & collections view: each set together (A–Z), its films in release order.
+  if (state.inSet) return list.sort((a, b) => sortKey(a.collection).localeCompare(sortKey(b.collection)) ||
+    (a.year || 9999) - (b.year || 9999) || byTitle(a, b));
   const by = {
-    // Box sets together, in release order; items without a collection come after.
-    collection: (a, b) => (!a.collection - !b.collection) || sortKey(a.collection).localeCompare(sortKey(b.collection)) ||
-      (a.collection ? (a.year || 9999) - (b.year || 9999) : 0) || byTitle(a, b),
     title: (a, b) => sortKey(a.title).localeCompare(sortKey(b.title)),
     recent: (a, b) => (b.created_at || '').localeCompare(a.created_at || ''),
     creator: (a, b) => sortKey(a.creator).localeCompare(sortKey(b.creator)) || sortKey(a.title).localeCompare(sortKey(b.title)),
     year: (a, b) => (b.year || 0) - (a.year || 0) || sortKey(a.title).localeCompare(sortKey(b.title)),
     format: (a, b) => (a.format || '').localeCompare(b.format || '') || sortKey(a.title).localeCompare(sortKey(b.title)),
-  }[state.sort];
+  }[state.sort] || byTitle;
   return list.sort(by);
 }
 
@@ -247,7 +247,7 @@ function renderLabelFilters(viewItems) {
   const box = $('#labelFilters');
   box.hidden = !show;
   if (!show) {
-    state.labels = { media_type: '', style: '', audience: '' }; state.collection = '';
+    state.labels = { media_type: '', style: '', audience: '' }; state.inSet = false;
   } else {
     // Count what each chip would show, given the other chips already chosen.
     const countFor = (field, value) => films.filter(i => i[field] === value &&
@@ -258,14 +258,11 @@ function renderLabelFilters(viewItems) {
         `<button type="button" class="chip${state.labels[field] === o ? ' active' : ''}" data-field="${field}" data-value="${esc(o)}" aria-pressed="${state.labels[field] === o}">${esc(o)} <span class="count">${n}</span></button>`).join('')}</div>` : '';
     }).join('');
   }
-  const collections = [...new Set(films.map(i => i.collection).filter(Boolean))].sort((a, b) => sortKey(a).localeCompare(sortKey(b)));
-  if (state.collection && !collections.includes(state.collection)) state.collection = '';
-  // The collection picker sits at the end of the chips, styled like one.
-  if (show && collections.length) {
-    box.insertAdjacentHTML('beforeend', `<div class="chip-group"><select id="collectionFilter" class="chip chip-select${state.collection ? ' active' : ''}" aria-label="Collection">
-      <option value="">Collection</option>${collections.map(c => `<option${c === state.collection ? ' selected' : ''}>${esc(c)}</option>`).join('')}
-    </select></div>`);
-  }
+  // "Box sets & collections": show only films that belong to one, grouped by set.
+  const inSets = films.filter(i => i.collection && Object.entries(state.labels).every(([f, v]) => !v || i[f] === v)).length;
+  if (show && (inSets || state.inSet)) {
+    box.insertAdjacentHTML('beforeend', `<div class="chip-group"><button type="button" class="chip${state.inSet ? ' active' : ''}" data-toggle="inSet" aria-pressed="${!!state.inSet}">Box sets &amp; collections <span class="count">${inSets}</span></button></div>`);
+  } else if (!inSets) state.inSet = false;
   $('#datalistCollections').innerHTML = [...new Set(live().map(i => i.collection).filter(Boolean))].sort().map(c => `<option value="${esc(c)}">`).join('');
 }
 
@@ -289,7 +286,7 @@ function render() {
   renderLabelFilters(viewItems);
 
   const list = filtered();
-  const grouped = state.sort === 'collection' && list.some(i => i.collection);
+  const grouped = state.inSet;
   const card = i => `
     <button class="item" type="button" data-id="${esc(i.id)}">
       ${thumbHTML(i)}
@@ -308,16 +305,15 @@ function render() {
       </div>
     </button>`;
   if (grouped) {
-    // Box sets under their own heading (the list is already sorted by collection), then everything else.
+    // Each box set / collection under its own heading (the list is already in set order).
     const groups = [];
     for (const i of list) {
-      const name = i.collection || '';
-      if (!groups.length || groups[groups.length - 1].name !== name) groups.push({ name, items: [] });
+      if (!groups.length || groups[groups.length - 1].name !== i.collection) groups.push({ name: i.collection, items: [] });
       groups[groups.length - 1].items.push(i);
     }
-    const count = n => `${n} ${n === 1 ? 'item' : list.every(i => i.category === 'Movies') ? (n === 1 ? 'film' : 'films') : 'items'}`;
+    const count = n => `${n} ${n === 1 ? 'title' : 'titles'}`;
     $('#grid').innerHTML = groups.map(g => `
-      <h3 class="group-head${g.name ? '' : ' loose'}">${g.name ? esc(g.name) : 'Not in a box set'} <span>· ${count(g.items.length)}</span></h3>
+      <h3 class="group-head">${esc(g.name)} <span>· ${count(g.items.length)}</span></h3>
       ${g.items.map(card).join('')}`).join('');
   } else {
     $('#grid').innerHTML = list.map(card).join('');
@@ -865,11 +861,9 @@ function wire() {
   $('#search').addEventListener('input', e => { state.query = e.target.value; render(); });
   $('#scanSearchBtn').addEventListener('click', checkByCamera);
   $('#formatFilter').addEventListener('change', e => { state.format = e.target.value; render(); });
-  $('#labelFilters').addEventListener('change', e => {
-    if (e.target.id === 'collectionFilter') { state.collection = e.target.value; render(); }
-  });
   $('#labelFilters').addEventListener('click', e => {
     const c = e.target.closest('.chip'); if (!c) return;
+    if (c.dataset.toggle === 'inSet') { state.inSet = !state.inSet; window.scrollTo(0, 0); return render(); }
     const f = c.dataset.field;
     state.labels[f] = state.labels[f] === c.dataset.value ? '' : c.dataset.value;
     render();
