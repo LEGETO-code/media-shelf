@@ -512,3 +512,23 @@ dialog.scan::backdrop { background: #000; }
 .ocr-text { font-size: 13px; color: var(--muted); background: var(--surface); border-radius: 10px; padding: 10px; white-space: pre-wrap; max-height: 120px; overflow: auto; margin: 0; }
 .progress { height: 6px; background: var(--surface-2); border-radius: 99px; overflow: hidden; }
 .progress > div { height: 100%; background: var(--accent); width: 0; transition: width .2s; }
+
+/* Settings → Missing pictures */
+.pic-undo { display: flex; justify-content: space-between; align-items: center; gap: 8px; background: var(--surface-2); border-radius: 10px; padding: 6px 6px 6px 12px; font-size: 14px; }
+.pic-undo span { min-width: 0; overflow-wrap: anywhere; }
+.pic-item { display: flex; gap: 12px; align-items: center; }
+.pic-icon { width: 56px; height: 56px; border-radius: 12px; background: var(--surface-2); display: grid; place-items: center; font-size: 26px; flex-shrink: 0; }
+.pic-item b { display: block; font-size: 17px; line-height: 1.25; overflow-wrap: anywhere; }
+.pic-item small { display: block; color: var(--muted); }
+.pic-search { display: flex; gap: 8px; }
+.pic-search input { flex: 1; min-width: 0; border: 1px solid var(--line); background: var(--surface); border-radius: 10px; padding: 11px 12px; min-height: 44px; font-size: 16px; }
+.pic-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(130px, 1fr)); gap: 10px; }
+.pic-grid > p { grid-column: 1 / -1; margin: 0; }
+.pic-pick { display: grid; gap: 4px; align-content: start; text-align: left; border: 2px solid var(--line); background: var(--surface); border-radius: 12px; padding: 6px; cursor: pointer; }
+.pic-pick img { width: 100%; aspect-ratio: 1; object-fit: contain; border-radius: 8px; background: var(--surface-2); }
+.pic-pick b { font-size: 13px; line-height: 1.25; display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; overflow: hidden; }
+.pic-pick small { font-size: 12px; color: var(--muted); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.pic-pick:hover { border-color: var(--accent); }
+.pic-pick.saving { opacity: .55; pointer-events: none; }
+/* Back / Skip stay at the bottom of the screen while you look through the covers */
+.pic-actions { position: sticky; bottom: calc(-24px - env(safe-area-inset-bottom)); margin: 0 -16px calc(-24px - env(safe-area-inset-bottom)); padding: 10px 16px calc(12px + env(safe-area-inset-bottom)); background: var(--bg); border-top: 1px solid var(--line); }

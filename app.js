@@ -7,7 +7,7 @@ import { extractFeatures, featuresUpToDate, findMatches, STRONG, FEATURE_VERSION
 import { resolvePrefs, LABEL_FIELDS, VIEW_NAMES } from './prefs.js';
 import { openCustomize } from './customize.js';
 
-const APP_VERSION = '2.8.0';
+const APP_VERSION = '2.9.0';
 // Film & TV labels (Type, Style, Audience) plus the box set. Each is optional; tap a selected choice again to clear it.
 // Their names and choices can be changed in Settings → Names & categories (see prefs.js).
 const FILM_FIELDS = [...LABEL_FIELDS, 'collection'];
@@ -1182,6 +1182,7 @@ async function refreshSettings() {
   const items = live().filter(owned);
   fillProfileCard();
   refreshGenreCard();
+  refreshPicCard();
   const byCat = prefs.cats.map(c => [c.name, items.filter(i => i.category === c.id).length]).filter(([, n], k) => n || prefs.cats[k].builtin);
   const byFormat = Object.entries(items.reduce((m, i) => (m[i.format] = (m[i.format] || 0) + 1, m), {})).sort((a, b) => b[1] - a[1]);
   const wish = live().length - items.length;
@@ -1271,6 +1272,208 @@ async function fillGenres() {
     genreRun = null;
     refreshGenreCard();
   }
+}
+
+// ---------- missing pictures ----------
+// Items with no photo and no cover, one at a time, with the covers found online for each: you tap the
+// right one or skip. Nothing is saved without a tap (picked automatically, it was too often a different
+// album, book or film with the same name).
+let picRun = null; // { list, at, found, choices, picked, last, busy, token }
+const itemsWithoutPicture = () => live().filter(i => !i.photos?.length && !i.cover && kindOf(i.category))
+  .sort((a, b) => byKey(a.title, b.title));
+
+function refreshPicCard() {
+  const n = itemsWithoutPicture().length;
+  $('#picCard').hidden = !n;
+  $('#picInfo').textContent = `${n} item${n === 1 ? ' has' : 's have'} no picture. Go through them one at a time and tap ` +
+    'the right cover from the ones found online, or skip. Nothing is saved without your tap (needs internet).';
+}
+
+// How alike two names are: the share of their words in common (small words like "the" don't count).
+const SMALL_WORDS = new Set(['the', 'a', 'an', 'and', 'of', 'in', 'on', 'to', 'for', 'by', 'la', 'le', 'les', 'de']);
+const nameWords = s => new Set(norm(s).replace(/&/g, ' and ').split(/[^a-z0-9]+/).filter(w => w && !SMALL_WORDS.has(w)));
+function alike(a, b) {
+  const A = nameWords(a), B = nameWords(b);
+  if (!A.size || !B.size) return 0;
+  let n = 0;
+  for (const w of A) if (B.has(w)) n++;
+  return n / Math.max(A.size, B.size);
+}
+const vagueCreator = s => !s || /^(various( artists)?|unknown( artist)?|v\.?a\.?)$/i.test(s.trim());
+
+// The covers found online for one item, the closest match first.
+async function coverChoices(item, query = '') {
+  const kind = kindOf(item.category);
+  const queries = query ? [query] : [...new Set([
+    kind !== 'Movies' && !vagueCreator(item.creator) ? `${item.title} ${item.creator}` : null,
+    item.title, item.title.split(' – ')[0],
+  ].filter(Boolean))].slice(0, 2);
+  const lists = await Promise.all(queries.map(q => searchOnline(q, kind).catch(() => [])));
+  const seen = new Set();
+  return lists.flat().filter(r => r.cover && !seen.has(r.cover) && seen.add(r.cover))
+    .map(r => ({ ...r, score: 2 * alike(item.title, r.title) + (vagueCreator(item.creator) ? 0 : alike(item.creator, r.creator)) +
+      (item.year && r.year && +item.year === +r.year ? 0.5 : 0) }))
+    .sort((a, b) => b.score - a.score)
+    .slice(0, 8);
+}
+const choicesFor = (run, item) => {
+  if (!run.found.has(item.id)) run.found.set(item.id, coverChoices(item));
+  return run.found.get(item.id);
+};
+
+function findPictures() {
+  const list = itemsWithoutPicture();
+  if (!list.length) return;
+  if (!navigator.onLine) return toast('You are offline. Finding pictures needs internet.');
+  picRun = { list, at: 0, found: new Map(), choices: [], picked: new Set(), last: null, busy: false, token: null };
+  $('#picDialog').showModal();
+  showPicItem();
+}
+
+const undoBar = run => run.last
+  ? `<div class="pic-undo"><span>Picture saved for “${esc(run.last.before.title)}”.</span><button type="button" class="link" data-pic="undo">Undo</button></div>` : '';
+const NO_COVERS = '<p class="muted">No covers found (or the catalogues didn\'t answer). Tap Search to try again, try other words ' +
+  '(fewer words, or the artist or author), or skip. For compilations, a photo of the case works best.</p>';
+
+async function showPicItem(query = '') {
+  const run = picRun, item = run?.list[run.at];
+  if (!run) return;
+  if (!item) return showPicEnd();
+  const token = run.token = {};
+  $('#picStep').textContent = `${run.at + 1} of ${run.list.length}`;
+  $('#picBody').innerHTML = `${undoBar(run)}
+    <div class="pic-item">
+      <span class="pic-icon" aria-hidden="true">${esc(FORMAT_ICON[item.format] || catOf(item.category)?.icon || '💿')}</span>
+      <span><b>${esc(item.title)}</b><small>${esc([item.creator, item.year, item.format].filter(Boolean).join(' · '))}</small></span>
+    </div>
+    <form class="pic-search"><input name="q" type="search" value="${esc(query || item.title)}" aria-label="Search for" autocomplete="off" enterkeyhint="search">
+      <button type="submit" class="btn ghost">Search</button></form>
+    <div class="pic-grid" aria-live="polite"><p class="muted">Looking for covers…</p></div>
+    <p class="muted small">Tap the cover that matches your copy. Another edition can look a little different.</p>
+    <div class="row pic-actions"><button type="button" class="btn ghost" data-pic="back"${run.at ? '' : ' disabled'}>Back</button>
+      <button type="button" class="btn" data-pic="skip">Skip</button></div>`;
+  // Wait a moment first: items you skip straight past aren't searched for (the catalogues turn away too many questions at once).
+  if (!query && !run.found.has(item.id)) {
+    await new Promise(r => setTimeout(r, 350));
+    if (picRun !== run || run.token !== token) return;
+  }
+  const choices = await (query ? coverChoices(item, query) : choicesFor(run, item));
+  if (picRun !== run || run.token !== token) return; // moved on meanwhile
+  if (!choices.length) run.found.delete(item.id); // asked again if you come back to it
+  run.choices = choices;
+  // Get the next one ready while you look at this one.
+  const next = run.list[run.at + 1];
+  if (next) choicesFor(run, next);
+  const grid = $('#picBody .pic-grid');
+  if (!grid) return;
+  grid.innerHTML = choices.length ? choices.map((r, n) => `
+    <button type="button" class="pic-pick" data-n="${n}">
+      <img src="${esc(r.cover)}" alt="" loading="lazy" decoding="async">
+      <b>${esc(r.title)}</b>
+      <small>${esc([r.creator, r.year].filter(Boolean).join(' · '))}</small>
+      <small>${esc(r.source || '')}</small>
+    </button>`).join('') : NO_COVERS;
+}
+
+function showPicEnd() {
+  const run = picRun, n = run.picked.size, left = itemsWithoutPicture().length;
+  run.token = {}; // a search still under way for the last item is ignored
+  $('#picStep').textContent = '';
+  $('#picBody').innerHTML = `${undoBar(run)}
+    <div class="match-head"><div class="big">${n ? '🖼️' : '👍'}</div>
+      <h3>${n ? `Added ${n} picture${n === 1 ? '' : 's'}` : 'All done'}</h3>
+      <p>${n ? 'You can change any of them by opening the item.' : 'No pictures were added.'}
+        ${left ? `${left} item${left === 1 ? '' : 's'} still ${left === 1 ? 'has' : 'have'} no picture: a photo of the case works best for those.` : ''}</p>
+    </div>
+    <button type="button" class="btn wide" data-pic="close">Done</button>`;
+}
+
+// Put a saved item in the list shown, without reading the whole collection again.
+function putInList(item) {
+  const k = state.items.findIndex(i => i.id === item.id);
+  if (k >= 0) state.items[k] = normalizeItem(item); else state.items.push(normalizeItem(item));
+  render();
+}
+
+async function pickPicture(n, tile) {
+  const run = picRun, item = run?.list[run.at], r = run?.choices[n];
+  if (!r || run.busy) return;
+  run.busy = true;
+  tile.classList.add('saving');
+  try {
+    // Save into the latest copy, and only if it still has no picture (or one you picked just now).
+    const before = await db.getItem(item.id);
+    if (!before || before.deleted) toast('That item was deleted meanwhile');
+    else if (before.photos?.length || (before.cover && !run.picked.has(item.id))) toast('That item has a picture now');
+    else {
+      // Kept as a small picture on the device, as when adding an item (shop links can stop working).
+      const cover = (await coverToDataURL(r.cover)) || r.cover;
+      const saved = { ...before, cover, updated_at: new Date().toISOString(), dirty: true };
+      await db.putItem(saved);
+      putInList(saved);
+      run.picked.add(item.id);
+      run.last = { before, at: run.at };
+      scheduleSync();
+    }
+  } catch (err) {
+    toast(`The picture could not be saved: ${err.message}`);
+    tile.classList.remove('saving');
+    run.busy = false;
+    return;
+  }
+  run.busy = false;
+  if (picRun !== run) return;
+  run.at++;
+  showPicItem();
+}
+
+async function undoPicture() {
+  const run = picRun, last = run?.last;
+  if (!last) return;
+  run.last = null;
+  const restored = { ...last.before, updated_at: new Date().toISOString(), dirty: true };
+  await db.putItem(restored);
+  putInList(restored);
+  if (!restored.cover) run.picked.delete(restored.id);
+  scheduleSync();
+  run.at = last.at;
+  showPicItem();
+}
+
+function wirePictures() {
+  const body = $('#picBody');
+  $('#picFindBtn').addEventListener('click', findPictures);
+  body.addEventListener('click', e => {
+    const run = picRun;
+    if (!run) return;
+    const tile = e.target.closest('.pic-pick');
+    if (tile) return pickPicture(+tile.dataset.n, tile);
+    const act = e.target.closest('[data-pic]')?.dataset.pic;
+    if (act === 'skip' || act === 'back') {
+      if (run.busy) return;
+      run.at = act === 'skip' ? run.at + 1 : Math.max(0, run.at - 1);
+      run.last = null;
+      showPicItem();
+    } else if (act === 'undo') undoPicture();
+    else if (act === 'close') $('#picDialog').close();
+  });
+  body.addEventListener('submit', e => {
+    e.preventDefault();
+    const q = e.target.q.value.trim();
+    if (q && picRun) showPicItem(q);
+  });
+  // A cover that doesn't load (some catalogues list albums without one) is left out.
+  body.addEventListener('error', e => {
+    if (e.target.tagName !== 'IMG') return;
+    const grid = e.target.closest('.pic-grid');
+    e.target.closest('.pic-pick')?.remove();
+    if (grid && !grid.querySelector('.pic-pick')) grid.innerHTML = NO_COVERS;
+  }, true);
+  $('#picDialog').addEventListener('close', () => {
+    picRun = null;
+    if ($('#settingsDialog').open) refreshSettings();
+    scheduleWarm();
+  });
 }
 
 function showAuthError(msg) {
@@ -1414,6 +1617,7 @@ function toResults() {
 // ---------- wiring ----------
 function wire() {
   wireScrollPanel();
+  wirePictures();
   applyTheme(localStorage.getItem('theme'));
   $('#themeChoice').addEventListener('change', e => applyTheme(e.target.value));
   $('#views').addEventListener('click', e => {

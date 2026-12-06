@@ -19,6 +19,7 @@ A free app for cataloguing your physical media (DVD, Blu-ray, 4K UHD, VHS, Laser
 - **Version 2.6:** a **profile** (your name and picture, top right), and **Settings → Names & categories**: rename the tabs and categories, add categories of your own (e.g. Video games), and add, rename or remove the Type, Style and Audience choices. These sync to your other devices too.
 - **Version 2.7:** **genres** for Film & TV too, a **genre menu** next to the format menu, and **Genre A–Z** sorting (with a heading per genre). Settings → **Fill in genres** looks up a genre on Wikipedia for every film and series that has none.
 - **Version 2.8:** made for **big collections**: the list shows the first cards straight away and adds more as you scroll, so opening, scrolling, searching and sorting stay quick even with tens of thousands of items.
+- **Version 2.9:** Settings → **Missing pictures** goes through the items that have no picture, one at a time, and shows the covers found online: tap the right one, or skip. Nothing is saved without your tap.
 - Costs nothing. It uses GitHub Pages (free hosting) and Supabase's free plan (sync), with no card, no trial and no subscription.
 
 ## Files

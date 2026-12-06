@@ -273,6 +273,16 @@
     <div class="sheet-body" id="matchBody"></div>
   </dialog>
 
+  <!-- Settings → Missing pictures: one item at a time, pick the right cover or skip -->
+  <dialog id="picDialog" class="sheet">
+    <div class="sheet-head">
+      <span class="muted" id="picStep"></span>
+      <h2>Find pictures</h2>
+      <button type="button" class="link strong" data-close>Done</button>
+    </div>
+    <div class="sheet-body" id="picBody"></div>
+  </dialog>
+
   <!-- Settings -->
   <dialog id="settingsDialog" class="sheet">
     <div class="sheet-head">
@@ -305,6 +315,12 @@
         <p class="muted" id="genreInfo"></p>
         <div class="progress" id="genreProgress" hidden><div></div></div>
         <button type="button" class="btn ghost wide" id="genreFillBtn">Fill in genres</button>
+      </section>
+
+      <section class="card" id="picCard" hidden>
+        <h3>Missing pictures</h3>
+        <p class="muted" id="picInfo"></p>
+        <button type="button" class="btn ghost wide" id="picFindBtn">Find pictures</button>
       </section>
 
       <section class="card">
