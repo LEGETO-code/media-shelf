@@ -248,7 +248,7 @@ input:focus-visible, select:focus-visible, textarea:focus-visible, button:focus-
 .form-error { color: var(--danger); margin: 0; font-size: 14px; }
 .muted { color: var(--muted); font-size: 14px; margin: 0; }
 
-.card { background: var(--surface); border-radius: var(--radius); padding: 16px; display: grid; gap: 12px; box-shadow: var(--shadow); }
+.card { background: var(--surface); border-radius: var(--radius); padding: 16px; display: grid; grid-template-columns: minmax(0, 1fr); gap: 12px; box-shadow: var(--shadow); }
 .card h3 { margin: 0; font-size: 16px; }
 .card p { margin: 0; }
 #syncSetup, #signInForm, #signedIn { display: grid; gap: 12px; }
@@ -447,12 +447,12 @@ details.more > .field, details.more > .two-col, details.more > .btn { margin-top
 .avatar.big { width: 72px; height: 72px; font-size: 30px; cursor: pointer; }
 
 /* Settings → Names & categories */
-.edit-list { display: grid; gap: 8px; }
+.edit-list { display: grid; grid-template-columns: minmax(0, 1fr); gap: 8px; }
 details.edit > summary { align-items: center; gap: 10px; }
 details.edit .sum { display: flex; align-items: center; gap: 8px; min-width: 0; flex: 1; }
 details.edit .sum-icon { font-size: 20px; }
 details.edit .sum-name { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
-details.edit .sum-list { font-weight: 400; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; min-width: 0; }
+details.edit .sum-list { font-weight: 400; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; min-width: 0; flex: 1 1 0; }
 details.edit > summary > .muted { font-weight: 400; }
 details.edit > * + * { margin-top: 10px; }
 details.edit > summary + * { margin-top: 0; }

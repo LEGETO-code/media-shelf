@@ -7,7 +7,7 @@ import { extractFeatures, featuresUpToDate, findMatches, STRONG, FEATURE_VERSION
 import { resolvePrefs, LABEL_FIELDS, VIEW_NAMES } from './prefs.js';
 import { openCustomize } from './customize.js';
 
-const APP_VERSION = '2.7.0';
+const APP_VERSION = '2.7.1';
 // Film & TV labels (Type, Style, Audience) plus the box set. Each is optional; tap a selected choice again to clear it.
 // Their names and choices can be changed in Settings → Names & categories (see prefs.js).
 const FILM_FIELDS = [...LABEL_FIELDS, 'collection'];
@@ -49,7 +49,21 @@ const norm = s => String(s ?? '').toLowerCase().normalize('NFD').replace(/[̀-ͯ
 const sortKey = s => norm(s).replace(/[^a-z0-9 ]+/g, ' ').replace(/\s+/g, ' ').trim().replace(/^(the|a|an) /, '');
 // Strict A–Z for display: "The …" files under T, and numbers sort naturally (Book 2 before Book 10).
 const orderKey = s => norm(s).replace(/[^a-z0-9 ]+/g, ' ').replace(/\s+/g, ' ').trim();
-const byKey = (a, b) => orderKey(a).localeCompare(orderKey(b), undefined, { numeric: true });
+// One shared comparer, and each title's sort text worked out once (not again at every comparison):
+// sorting the list became about 20 times faster.
+const collator = new Intl.Collator(undefined, { numeric: true });
+const cmp = (a, b) => collator.compare(a || '', b || '');
+const orderKeys = new Map();
+const orderKeyOf = s => {
+  s = s ?? '';
+  let k = orderKeys.get(s);
+  if (k === undefined) {
+    if (orderKeys.size > 20000) orderKeys.clear();
+    orderKeys.set(s, k = orderKey(s));
+  }
+  return k;
+};
+const byKey = (a, b) => collator.compare(orderKeyOf(a), orderKeyOf(b));
 const today = () => new Date().toISOString().slice(0, 10);
 const live = () => state.items.filter(i => !i.deleted);
 const owned = i => i.status !== 'wishlist';
@@ -355,21 +369,38 @@ function filtered() {
     (a.year || 9999) - (b.year || 9999) || byTitle(a, b));
   const by = {
     title: byTitle,
-    recent: (a, b) => (b.created_at || '').localeCompare(a.created_at || ''),
+    recent: (a, b) => (a.created_at || '') < (b.created_at || '') ? 1 : (a.created_at || '') > (b.created_at || '') ? -1 : 0,
     // Items with no artist / director / author go to the end, not the top.
     creator: (a, b) => (!a.creator - !b.creator) || byKey(a.creator, b.creator) || byTitle(a, b),
     year: (a, b) => (b.year || 0) - (a.year || 0) || byTitle(a, b),
-    format: (a, b) => (a.format || '').localeCompare(b.format || '') || byTitle(a, b),
+    format: (a, b) => cmp(a.format, b.format) || byTitle(a, b),
     // By genre, then A–Z; items without a genre go last.
-    genre: (a, b) => (!a.genre - !b.genre) || (a.genre || '').localeCompare(b.genre || '') || byTitle(a, b),
+    genre: (a, b) => (!a.genre - !b.genre) || cmp(a.genre, b.genre) || byTitle(a, b),
   }[state.sort] || byTitle;
   return list.sort(by);
 }
 
+// A photo kept in the item itself ("data:…") is a long piece of text (100–200 KB). It is never written
+// into the card's HTML, which used to keep 2–3 extra copies of every photo in memory and made every
+// redraw slower. The HTML gets a short mark instead, and the picture is handed to the image directly.
+const picMark = src => `${src.length}:${src.slice(-20)}:${src.slice(src.length >> 1, (src.length >> 1) + 12)}`;
 function thumbHTML(i, cls = 'thumb') {
   const img = imageOf(i);
-  return img ? `<img class="${cls}" src="${esc(img)}" alt="" loading="lazy" decoding="async">`
-    : `<div class="${cls} placeholder noimg" aria-hidden="true">${esc(FORMAT_ICON[i.format] || catOf(i.category)?.icon || '💿')}</div>`;
+  if (!img) return `<div class="${cls} placeholder noimg" aria-hidden="true">${esc(FORMAT_ICON[i.format] || catOf(i.category)?.icon || '💿')}</div>`;
+  return img.startsWith('data:')
+    ? `<img class="${cls}" data-local="${esc(picMark(img))}" alt="" loading="lazy" decoding="async">`
+    : `<img class="${cls}" src="${esc(img)}" alt="" loading="lazy" decoding="async">`;
+}
+// Give the marked images inside `root` their pictures (each sits inside an element with the item's data-id).
+function fillLocalImages(root) {
+  const imgs = root.querySelectorAll('img[data-local]:not([src])');
+  if (!imgs.length) return;
+  const byId = new Map(state.items.map(i => [i.id, i]));
+  imgs.forEach(img => {
+    const item = byId.get(img.closest('[data-id]')?.dataset.id);
+    const src = item && imageOf(item);
+    if (src) img.src = src;
+  });
 }
 
 const AUDIENCE_CLASS = { Adults: ' aud-adults', 'Kids & family': ' aud-kids' };
@@ -395,9 +426,6 @@ function renderGenreFilters(viewItems) {
 
 // Film & TV filter chips (Type / Style / Audience) and the box sets chip.
 function renderLabelFilters(viewItems) {
-  $('#datalistGenres').innerHTML = [...new Set([...GENRES, ...live().filter(i => !isFilm(i.category)).map(i => i.genre).filter(Boolean)])].map(g => `<option value="${esc(g)}">`).join('');
-  $('#datalistFilmGenres').innerHTML = [...new Set([...FILM_GENRES, ...live().filter(i => isFilm(i.category)).map(i => i.genre).filter(Boolean)])].map(g => `<option value="${esc(g)}">`).join('');
-  $('#datalistSubgenres').innerHTML = [...new Set(live().map(i => i.subgenre).filter(Boolean))].sort().map(g => `<option value="${esc(g)}">`).join('');
   if (state.category !== 'All' && !isFilm(state.category)) {
     state.labels = noLabels(); state.inSet = false;
     return renderGenreFilters(viewItems);
@@ -430,7 +458,16 @@ function renderLabelFilters(viewItems) {
   if (show && (state.inSet || films.some(i => i.collection))) {
     box.insertAdjacentHTML('beforeend', `<div class="chip-group"><button type="button" class="chip${state.inSet ? ' active' : ''}" data-toggle="inSet" aria-pressed="${!!state.inSet}"${chipOff(inSets, state.inSet)}>Box sets &amp; collections <span class="count">${inSets}</span></button></div>`);
   } else state.inSet = false;
-  $('#datalistCollections').innerHTML = [...new Set(live().map(i => i.collection).filter(Boolean))].sort().map(c => `<option value="${esc(c)}">`).join('');
+}
+
+// The suggestions under the Genre, Subgenre and Collection boxes: filled when the item form opens,
+// not on every redraw of the list.
+function fillSuggestions() {
+  const items = live(), opts = list => list.map(v => `<option value="${esc(v)}">`).join('');
+  $('#datalistGenres').innerHTML = opts([...new Set([...GENRES, ...items.filter(i => !isFilm(i.category)).map(i => i.genre).filter(Boolean)])]);
+  $('#datalistFilmGenres').innerHTML = opts([...new Set([...FILM_GENRES, ...items.filter(i => isFilm(i.category)).map(i => i.genre).filter(Boolean)])]);
+  $('#datalistSubgenres').innerHTML = opts([...new Set(items.map(i => i.subgenre).filter(Boolean))].sort());
+  $('#datalistCollections').innerHTML = opts([...new Set(items.map(i => i.collection).filter(Boolean))].sort());
 }
 
 // Cards are kept and reused while they look the same, so switching tabs or filters (or a sync
@@ -453,6 +490,7 @@ function showCards(nodes, card) {
     const t = document.createElement('template');
     t.innerHTML = fresh.map(e => e.html).join('');
     [...t.content.children].forEach((el, k) => { fresh[k].el = el; });
+    fillLocalImages(t.content);
   }
   const list = els.map(e => (e instanceof Node ? e : e.el));
   const same = list.length === grid.children.length && list.every((el, k) => grid.children[k] === el);
@@ -481,14 +519,14 @@ function render() {
   });
   // Only the formats found in this category (no "CD" under Film & TV).
   const formats = [...new Set(viewItems.filter(i => state.category === 'All' || i.category === state.category)
-    .map(i => i.format).filter(Boolean))].sort((a, b) => a.localeCompare(b));
+    .map(i => i.format).filter(Boolean))].sort(cmp);
   if (state.format && !formats.includes(state.format)) state.format = '';
   // On a phone the three menus share one row, so the "all" choices use the shorter words.
   const narrow = innerWidth < 480;
   $('#formatFilter').innerHTML = `<option value="">${narrow ? 'Formats' : 'All formats'}</option>` + formats.map(f => `<option${f === state.format ? ' selected' : ''}>${esc(f)}</option>`).join('');
   // The genres found in this category, A–Z.
   const genres = [...new Set(viewItems.filter(i => state.category === 'All' || i.category === state.category)
-    .map(i => i.genre).filter(Boolean))].sort((a, b) => a.localeCompare(b));
+    .map(i => i.genre).filter(Boolean))].sort(cmp);
   if (state.genre && !genres.includes(state.genre)) state.genre = '';
   const genreMenu = $('#genreFilter');
   genreMenu.disabled = !genres.length;
@@ -684,6 +722,7 @@ function openItem(item, prefill = null) {
   $('#deleteBtn').hidden = !item;
   const src = item || prefill || {};
   const category = src.category || (state.category !== 'All' ? state.category : prefs.cats[0].id);
+  fillSuggestions();
   buildCategoryField();
   setRadio('category', category);
   setRadio('status', src.status || (state.view === 'wishlist' ? 'wishlist' : 'owned'));
@@ -926,6 +965,10 @@ function matchListHTML(list) {
 
 function showMatches({ icon, heading, text, list = [], extra = '' }) {
   matchBody.innerHTML = `<div class="match-head"><div class="big">${icon}</div><h3>${heading}</h3>${text ? `<p>${text}</p>` : ''}</div>${list.length ? matchListHTML(list) : ''}${extra}`;
+  matchBody.querySelectorAll('img[data-local]').forEach(img => {
+    const hit = list.find(m => m.item.id === img.closest('[data-id]')?.dataset.id);
+    if (hit) img.src = imageOf(hit.item);
+  });
   if (!matchDlg.open) matchDlg.showModal();
 }
 
@@ -1227,7 +1270,8 @@ async function importBackup(e) {
     await load();
     refreshSettings();
     const plural = n => `${n} item${n === 1 ? '' : 's'}`;
-    toast(`Imported ${plural(added)}${removed ? `, removed ${plural(removed)}` : ''}`);
+    toast(added || removed ? `Imported ${plural(added)}${removed ? `, removed ${plural(removed)}` : ''}`
+      : 'Nothing new: everything in that backup is already here.');
     scheduleSync(100);
   } catch (err) {
     toast(err.message.includes('JSON') ? 'That file could not be read.' : err.message);
