@@ -81,12 +81,43 @@ function setTurns(turns) {
   layout();
 }
 
+// The starting crop: the whole photo, or the biggest centred square (etc.) when the shape is fixed.
+function fullCrop() {
+  const s = session;
+  if (!s.aspect) return { x: 0, y: 0, w: 1, h: 1 };
+  const R = s.rotated.width / (s.aspect * s.rotated.height); // crop height = width × R, as shares of the photo
+  const w = Math.min(1, 1 / R), h = w * R;
+  return { x: (1 - w) / 2, y: (1 - h) / 2, w, h };
+}
+
 function reset() {
   const s = session;
-  s.crop = { x: 0, y: 0, w: 1, h: 1 };
   s.bright = s.contrast = 0;
   $('#editBright').value = 0; $('#editContrast').value = 0;
-  setTurns(0);
+  s.turns = 0; s.rotated = s.source;
+  s.crop = fullCrop();
+  layout();
+}
+
+// Resize while keeping the shape (e.g. square for a profile picture). The opposite side stays put.
+function resizeLocked(hd, a, dx, dy) {
+  const R = session.rotated.width / (session.aspect * session.rotated.height);
+  const sx = hd.includes('w') ? 'w' : hd.includes('e') ? 'e' : '';
+  const sy = hd.includes('n') ? 'n' : hd.includes('s') ? 's' : '';
+  const ax = sx === 'w' ? a.x + a.w : sx === 'e' ? a.x : a.x + a.w / 2;
+  const ay = sy === 'n' ? a.y + a.h : sy === 's' ? a.y : a.y + a.h / 2;
+  const fromW = sx === 'w' ? a.w - dx : sx === 'e' ? a.w + dx : null;
+  const fromH = sy === 'n' ? (a.h - dy) / R : sy === 's' ? (a.h + dy) / R : null;
+  let w = fromW != null && fromH != null ? Math.max(fromW, fromH) : (fromW ?? fromH);
+  const roomW = sx === 'w' ? ax : sx === 'e' ? 1 - ax : 2 * Math.min(ax, 1 - ax);
+  const roomH = sy === 'n' ? ay : sy === 's' ? 1 - ay : 2 * Math.min(ay, 1 - ay);
+  w = clamp(w, Math.min(MIN, roomW), Math.min(roomW, roomH / R));
+  const h = w * R;
+  return {
+    x: sx === 'w' ? ax - w : sx === 'e' ? ax : ax - w / 2,
+    y: sy === 'n' ? ay - h : sy === 's' ? ay : ay - h / 2,
+    w, h,
+  };
 }
 
 function result() {
@@ -121,6 +152,8 @@ function onMove(e) {
   let { x, y, w, h } = drag.start;
   if (drag.h === 'move') {
     x = clamp(x + dx, 0, 1 - w); y = clamp(y + dy, 0, 1 - h);
+  } else if (s.aspect) {
+    ({ x, y, w, h } = resizeLocked(drag.h, drag.start, dx, dy));
   } else {
     if (drag.h.includes('w')) { const nx = clamp(x + dx, 0, x + w - MIN); w = x + w - nx; x = nx; }
     if (drag.h.includes('e')) w = clamp(w + dx, MIN, 1 - x);
@@ -167,16 +200,19 @@ function finish(value) {
 /**
  * Let the user adjust a photo. source: a canvas (or image) at good resolution.
  * options.title: dialog heading; options.note: small line under it (e.g. "Photo 2 of 3").
+ * options.aspect: keep the crop this shape (width ÷ height, e.g. 1 for a square); options.round: show it as a circle.
  */
-export function editPhoto(source, { title = 'Adjust photo', note = '' } = {}) {
+export function editPhoto(source, { title = 'Adjust photo', note = '', aspect = 0, round = false } = {}) {
   wire();
   if (session) finish(null);
   $('#editTitle').textContent = title;
   $('#editNote').textContent = note;
   $('#editNote').hidden = !note;
   $('#editBright').value = 0; $('#editContrast').value = 0;
+  $('#cropBox').classList.toggle('round', round);
   return new Promise(resolve => {
-    session = { source, rotated: source, turns: 0, crop: { x: 0, y: 0, w: 1, h: 1 }, bright: 0, contrast: 0, resolve };
+    session = { source, rotated: source, turns: 0, aspect, crop: null, bright: 0, contrast: 0, resolve };
+    session.crop = fullCrop();
     $('#editDialog').showModal();
     layout();                       // the dialog has its size as soon as it is open
     requestAnimationFrame(layout);  // and once more after the browser has settled the layout

@@ -16,6 +16,7 @@ A free app for cataloguing your physical media (DVD, Blu-ray, 4K UHD, VHS, Laser
   - A warning when you add something you already have.
   - **Export to a spreadsheet** (Excel/CSV).
 - **Version 2.2:** Movies is now **Film & TV**, with optional labels: **Type** (movie, TV series, TV special, documentary), **Style** (live action, animated, anime), **Audience** (kids & family, adults) and **Collection / box set**. Filter by any of them with the chips above the list, or sort by collection to keep box sets together.
+- **Version 2.6:** a **profile** (your name and picture, top right), and **Settings → Names & categories**: rename the tabs and categories, add categories of your own (e.g. Video games), and add, rename or remove the Type, Style and Audience choices. These sync to your other devices too.
 - Costs nothing. It uses GitHub Pages (free hosting) and Supabase's free plan (sync), with no card, no trial and no subscription.
 
 ## Files
@@ -31,6 +32,8 @@ A free app for cataloguing your physical media (DVD, Blu-ray, 4K UHD, VHS, Laser
 | `update-v2.sql` | One-time database update for version 2 |
 | `lookup.js`, `scanner.js`, `zxing.min.js` | Online look-ups and the barcode reader |
 | `match.js`, `jsfeat.min.js` | Recognises covers from photos (works offline) |
+| `editor.js` | Crop, rotate and brighten a photo before saving |
+| `prefs.js`, `customize.js` | Your names for the tabs, categories and choices |
 | `tesseract*`, `worker.min.js`, `eng.traineddata.gz` | Reads text on covers (works offline after first use) |
 
 ## Setup (one time, about 15 minutes)

@@ -4,36 +4,39 @@ import { searchOnline, lookupBarcode, coverToDataURL } from './lookup.js';
 import { openScanner, readText, fileToCanvas } from './scanner.js';
 import { editPhoto } from './editor.js';
 import { extractFeatures, featuresUpToDate, findMatches, STRONG, FEATURE_VERSION } from './match.js';
+import { resolvePrefs, LABEL_FIELDS, VIEW_NAMES } from './prefs.js';
+import { openCustomize } from './customize.js';
 
-const APP_VERSION = '2.5.3';
-const CATEGORIES = ['Movies', 'Music', 'Audiobooks'];
-// The stored value stays "Movies" so older copies of the app and synced data keep working; it is shown as "Film & TV".
-const CATEGORY_LABEL = { Movies: 'Film & TV', Music: 'Music', Audiobooks: 'Audiobooks' };
-const catLabel = c => CATEGORY_LABEL[c] || c;
-// Extra labels for Film & TV. Each is optional; tap a selected choice again to clear it.
-const FILM_LABELS = {
-  media_type: { name: 'Type', options: ['Movie', 'TV series', 'TV special', 'Documentary'] },
-  style: { name: 'Style', options: ['Live action', 'Animated', 'Anime'] },
-  audience: { name: 'Audience', options: ['Kids & family', 'Adults'] },
-};
-const FILM_FIELDS = [...Object.keys(FILM_LABELS), 'collection'];
+const APP_VERSION = '2.6.0';
+// Film & TV labels (Type, Style, Audience) plus the box set. Each is optional; tap a selected choice again to clear it.
+// Their names and choices can be changed in Settings → Names & categories (see prefs.js).
+const FILM_FIELDS = [...LABEL_FIELDS, 'collection'];
+const noLabels = () => Object.fromEntries(LABEL_FIELDS.map(f => [f, '']));
 // Music (and audiobooks): a main genre for the filter chips, plus a finer style shown on the card.
 const GENRES = ['Pop', 'Rock & Indie', 'Soul, Funk & R&B', 'Jazz & Swing', 'Classical & Choral', 'Easy Listening',
   'Folk & Country', 'Christmas', 'Soundtracks & Other'];
 const FORMATS = ['DVD', 'Blu-ray', '4K UHD Blu-ray', 'VHS', 'LaserDisc', 'CD', 'Vinyl', 'Cassette', 'MiniDisc', 'MP3 CD'];
 const VIDEO_FORMATS = ['DVD', 'Blu-ray', '4K UHD Blu-ray', 'VHS', 'LaserDisc'];
 const AUDIO_FORMATS = ['CD', 'Vinyl', 'Cassette', 'MiniDisc', 'MP3 CD'];
-const DEFAULT_FORMAT = { Movies: 'DVD', Music: 'CD', Audiobooks: 'CD' };
-const CREATOR_LABEL ={ Movies: 'Director', Music: 'Artist', Audiobooks: 'Author / Narrator' };
+const KIND_FORMAT = { Movies: 'DVD', Music: 'CD', Audiobooks: 'CD' };
 const FORMAT_ICON = { DVD: '📀', 'Blu-ray': '📀', '4K UHD Blu-ray': '📀', LaserDisc: '📀', CD: '💿', 'MP3 CD': '💿', MiniDisc: '💽', VHS: '📼', Cassette: '📼', Vinyl: '🎶' };
-const CATEGORY_ICON = { Movies: '🎬', Music: '🎵', Audiobooks: '🎧' };
 const MAX_PHOTOS = 4;
 const DETAIL_FIELDS = ['barcode', 'edition', 'condition', 'price', 'purchase_date', 'location', 'loaned_to', 'loaned_date'];
+
+// Your names for tabs, categories and choices (see prefs.js), and your profile.
+let settingsRec = {};
+let prefs = resolvePrefs({});
+const catOf = id => prefs.catMap.get(id);
+// The stored value stays "Movies" so older copies of the app and synced data keep working; it is shown as "Film & TV".
+const catLabel = id => catOf(id)?.name || id;
+const kindOf = id => catOf(id)?.like ?? '';
+const isFilm = id => kindOf(id) === 'Movies';
+const optLabel = (field, value) => prefs.labels[field]?.options.find(o => o.value === value)?.label || value;
 
 const $ = sel => document.querySelector(sel);
 const state = {
   items: [], view: 'owned', category: 'All', format: '', query: '',
-  labels: { media_type: '', style: '', audience: '' }, inSet: false, genre: '',
+  labels: noLabels(), inSet: false, genre: '',
   sort: ['title', 'recent', 'creator', 'year', 'format'].includes(localStorage.getItem('sort')) ? localStorage.getItem('sort') : 'title',
   editing: null, photos: [], cover: null, prefill: null,
 };
@@ -229,8 +232,86 @@ const scheduleWarm = (ms = 3000) => setTimeout(() => (window.requestIdleCallback
 
 // ---------- rendering ----------
 async function load() {
-  state.items = (await db.allItems()).map(normalizeItem);
+  const [items, saved] = await Promise.all([db.allItems(), db.getMeta('settings')]);
+  state.items = items.map(normalizeItem);
+  settingsRec = saved || {};
+  applyPrefs();
   render();
+}
+
+// Work out the names to show; redraw the tabs only when they actually changed.
+let prefsSig = '';
+function applyPrefs() {
+  prefs = resolvePrefs(settingsRec, [...new Set(live().map(i => i.category).filter(Boolean))]);
+  const sig = JSON.stringify([prefs.views, prefs.cats, prefs.labels]);
+  if (sig !== prefsSig) {
+    prefsSig = sig;
+    searchCache = new WeakMap(); // search also finds the new names
+    renderNav();
+  }
+  renderProfile();
+}
+
+function renderNav() {
+  $('#views').innerHTML = Object.keys(VIEW_NAMES).map(v =>
+    `<button type="button" data-view="${v}">${esc(prefs.views[v])} <span class="count"></span></button>`).join('');
+  $('#tabs').innerHTML = '<button type="button" data-cat="All">All <span class="count"></span></button>' +
+    prefs.cats.map(c => `<button type="button" data-cat="${esc(c.id)}">${esc(c.name)} <span class="count"></span></button>`).join('');
+  $('#loanSummary').textContent = prefs.views.loaned;
+  $('#wishOption').textContent = prefs.views.wishlist === VIEW_NAMES.wishlist ? 'Want it (wishlist)' : `Want it (${prefs.views.wishlist})`;
+}
+
+// ---------- profile ----------
+const GEAR = $('#settingsBtn').innerHTML;
+const firstLetter = name => ([...(name || '').trim()][0] || '').toUpperCase();
+const avatarHTML = (p, cls = 'avatar') =>
+  `<span class="${cls}" aria-hidden="true">${p.photo ? `<img src="${esc(p.photo)}" alt="">` : esc(firstLetter(p.name) || '🙂')}</span>`;
+
+// Top right: your picture and name (or the gear, until you set them). Either way it opens Settings.
+function renderProfile() {
+  const p = settingsRec.profile || {};
+  const name = (p.name || '').trim();
+  const btn = $('#settingsBtn');
+  const sig = `${name}|${p.photo ? p.photo.length + p.photo.slice(-24) : ''}`;
+  if (btn.dataset.sig === sig) return;
+  btn.dataset.sig = sig;
+  const has = !!(name || p.photo);
+  btn.classList.toggle('profile', has);
+  btn.innerHTML = has
+    ? `${name ? `<span class="profile-name">${esc(name)}</span>` : ''}<span class="avatar-wrap">${avatarHTML(p)}<span class="gear-mini">${GEAR}</span></span>`
+    : GEAR;
+  btn.setAttribute('aria-label', name ? `${name}: profile and settings` : 'Settings');
+}
+
+async function saveSettings(next) {
+  const { dirty, ...rest } = next;
+  settingsRec = { ...rest, updated_at: new Date().toISOString(), dirty: true };
+  await db.setMeta('settings', settingsRec);
+  applyPrefs();
+  render();
+  scheduleSync(800);
+}
+const saveProfile = patch => saveSettings({ ...settingsRec, profile: { ...(settingsRec.profile || {}), ...patch } });
+
+function fillProfileCard() {
+  const p = settingsRec.profile || {};
+  const input = $('#profileName');
+  if (document.activeElement !== input) input.value = p.name || '';
+  $('#profileAvatar').innerHTML = p.photo ? `<img src="${esc(p.photo)}" alt="">` : esc(firstLetter(p.name) || '🙂');
+  $('#profilePickText').textContent = p.photo ? 'Change picture' : 'Choose picture';
+  $('#profileRemove').hidden = !p.photo;
+}
+
+async function pickProfilePhoto(e) {
+  const file = e.target.files?.[0];
+  e.target.value = '';
+  if (!file) return;
+  let canvas;
+  try { canvas = await fileToCanvas(file, 1600); } catch (err) { return toast(err.message); }
+  const edited = await editPhoto(canvas, { title: 'Profile picture', note: 'Move and resize the circle', aspect: 1, round: true });
+  if (!edited) return;
+  await saveProfile({ photo: canvasToJpeg(edited, 320, 0.85) });
+  fillProfileCard();
 }
 
 function inView(i) {
@@ -241,12 +322,13 @@ function inView(i) {
 
 // Search ignores accents, punctuation and word order: "spider man", "spiderman" and "Spider-Man" all match.
 const searchKey = s => norm(s).replace(/&/g, ' and ').replace(/[^\p{L}\p{N}]+/gu, ' ').trim();
-const searchCache = new WeakMap(); // items are replaced on every change, so this never goes stale
+let searchCache = new WeakMap(); // items are replaced on every change; renaming something starts a new one
 function searchText(i) {
   let t = searchCache.get(i);
   if (!t) {
     const s = searchKey([i.title, i.creator, i.format, i.year, i.notes, i.barcode, i.edition, i.location, i.loaned_to,
-      i.collection, i.media_type, i.style, i.audience, i.genre, i.subgenre].filter(v => v != null).join(' '));
+      i.collection, ...LABEL_FIELDS.flatMap(f => (i[f] ? [i[f], optLabel(f, i[f])] : [])), i.genre, i.subgenre]
+      .filter(v => v != null).join(' '));
     t = { words: s, compact: s.replace(/ /g, '') };
     searchCache.set(i, t);
   }
@@ -285,8 +367,10 @@ function filtered() {
 function thumbHTML(i, cls = 'thumb') {
   const img = imageOf(i);
   return img ? `<img class="${cls}" src="${esc(img)}" alt="" loading="lazy" decoding="async">`
-    : `<div class="${cls} placeholder noimg" aria-hidden="true">${FORMAT_ICON[i.format] || CATEGORY_ICON[i.category] || '💿'}</div>`;
+    : `<div class="${cls} placeholder noimg" aria-hidden="true">${esc(FORMAT_ICON[i.format] || catOf(i.category)?.icon || '💿')}</div>`;
 }
+
+const AUDIENCE_CLASS = { Adults: ' aud-adults', 'Kids & family': ' aud-kids' };
 
 // A filter button that would show nothing (with the other choices made) stays visible but greyed out.
 // The chosen one always stays tappable, so it can be switched off.
@@ -311,27 +395,31 @@ function renderGenreFilters(viewItems) {
 function renderLabelFilters(viewItems) {
   $('#datalistGenres').innerHTML = [...new Set([...GENRES, ...live().map(i => i.genre).filter(Boolean)])].map(g => `<option value="${esc(g)}">`).join('');
   $('#datalistSubgenres').innerHTML = [...new Set(live().map(i => i.subgenre).filter(Boolean))].sort().map(g => `<option value="${esc(g)}">`).join('');
-  if (state.category === 'Music' || state.category === 'Audiobooks') {
-    state.labels = { media_type: '', style: '', audience: '' }; state.inSet = false;
+  if (state.category !== 'All' && !isFilm(state.category)) {
+    state.labels = noLabels(); state.inSet = false;
     return renderGenreFilters(viewItems);
   }
   state.genre = '';
-  const films = viewItems.filter(i => i.category === 'Movies');
-  const show = state.category !== 'Music' && state.category !== 'Audiobooks' && films.some(i => FILM_FIELDS.some(f => i[f]));
+  const films = viewItems.filter(i => isFilm(i.category) && (state.category === 'All' || i.category === state.category));
+  const show = films.some(i => FILM_FIELDS.some(f => i[f]));
   const box = $('#labelFilters');
-  box.setAttribute('aria-label', 'Film & TV filters');
+  box.setAttribute('aria-label', `${state.category === 'All' ? catLabel('Movies') : catLabel(state.category)} filters`);
   box.hidden = !show;
   if (!show) {
-    state.labels = { media_type: '', style: '', audience: '' }; state.inSet = false;
+    state.labels = noLabels(); state.inSet = false;
   } else {
     // Count what each chip would show, given the other chips already chosen.
     const countFor = (field, value) => films.filter(i => i[field] === value && (!state.format || i.format === state.format) &&
       Object.entries(state.labels).every(([f, v]) => f === field || !v || i[f] === v)).length;
-    box.innerHTML = Object.entries(FILM_LABELS).map(([field, { name, options }]) => {
+    box.innerHTML = LABEL_FIELDS.map(field => {
+      const { name, options } = prefs.labels[field];
+      // Your choices in your order, then any value an item has that isn't in the list (so nothing is unreachable).
+      const values = options.map(o => o.value);
+      for (const i of films) if (i[field] && !values.includes(i[field])) values.push(i[field]);
       // Every label you have stays in place; ones that would show nothing with the current choice are greyed out.
-    const chips = options.filter(o => state.labels[field] === o || films.some(i => i[field] === o)).map(o => [o, countFor(field, o)]);
-      return chips.length ? `<div class="chip-group" role="group" aria-label="${esc(name)}">${chips.map(([o, n]) =>
-        `<button type="button" class="chip${state.labels[field] === o ? ' active' : ''}" data-field="${field}" data-value="${esc(o)}" aria-pressed="${state.labels[field] === o}"${chipOff(n, state.labels[field] === o)}>${esc(o)} <span class="count">${n}</span></button>`).join('')}</div>` : '';
+      const chips = values.filter(v => state.labels[field] === v || films.some(i => i[field] === v)).map(v => [v, countFor(field, v)]);
+      return chips.length ? `<div class="chip-group" role="group" aria-label="${esc(name)}">${chips.map(([v, n]) =>
+        `<button type="button" class="chip${state.labels[field] === v ? ' active' : ''}" data-field="${field}" data-value="${esc(v)}" aria-pressed="${state.labels[field] === v}"${chipOff(n, state.labels[field] === v)}>${esc(optLabel(field, v))} <span class="count">${n}</span></button>`).join('')}</div>` : '';
     }).join('');
   }
   // "Box sets & collections": show only films that belong to one, grouped by set.
@@ -375,6 +463,7 @@ function showCards(nodes, card) {
 
 function render() {
   const items = live();
+  if (state.category !== 'All' && !catOf(state.category)) state.category = 'All'; // that category was removed
   const counts = { owned: items.filter(owned).length, wishlist: items.filter(i => i.status === 'wishlist').length, loaned: items.filter(i => owned(i) && i.loaned_to).length };
   document.querySelectorAll('#views button').forEach(b => {
     b.classList.toggle('active', b.dataset.view === state.view);
@@ -403,14 +492,14 @@ function render() {
         <div class="title">${esc(i.title)}</div>
         <div class="creator">${esc([i.creator, i.year].filter(Boolean).join(' · ')) || '&nbsp;'}</div>
         ${i.collection && !grouped ? `<div class="collection">${esc(i.collection)}</div>` : ''}
-        ${i.category !== 'Movies' && i.subgenre ? `<div class="collection">${esc(i.subgenre)}</div>` : ''}
+        ${!isFilm(i.category) && i.subgenre ? `<div class="collection">${esc(i.subgenre)}</div>` : ''}
         <div class="tags">
           <span class="tag">${esc(i.format || '—')}</span>
-          ${i.category === 'Movies' && (i.media_type || i.style || i.audience)
-            ? [i.media_type, i.style].filter(Boolean).map(t => `<span class="tag cat-Movies">${esc(t)}</span>`).join('') +
-              (i.audience ? `<span class="tag aud-${i.audience === 'Adults' ? 'adults' : 'kids'}">${esc(i.audience)}</span>` : '')
-            : i.category !== 'Movies' && i.genre ? `<span class="tag cat-${esc(i.category)}">${esc(i.genre)}</span>`
-            : `<span class="tag cat-${esc(i.category)}">${esc(catLabel(i.category))}</span>`}
+          ${isFilm(i.category) && (i.media_type || i.style || i.audience)
+            ? ['media_type', 'style'].filter(f => i[f]).map(f => `<span class="tag cat-Movies">${esc(optLabel(f, i[f]))}</span>`).join('') +
+              (i.audience ? `<span class="tag${AUDIENCE_CLASS[i.audience] || ''}">${esc(optLabel('audience', i.audience))}</span>` : '')
+            : !isFilm(i.category) && i.genre ? `<span class="tag cat-${esc(kindOf(i.category))}">${esc(i.genre)}</span>`
+            : `<span class="tag cat-${esc(kindOf(i.category))}">${esc(catLabel(i.category))}</span>`}
           ${i.loaned_to && owned(i) ? `<span class="tag loan">Lent to ${esc(i.loaned_to)}</span>` : ''}
         </div>
       </div>
@@ -436,12 +525,17 @@ function render() {
   showCards(nodes, card);
 
   const empty = $('#empty');
+  const renamed = v => prefs.views[v] !== VIEW_NAMES[v];
   if (!viewItems.length) {
     empty.innerHTML = {
       owned: `<div class="big">📀</div><h2>Your shelf is empty</h2><p>Tap <b>+</b> to add your first DVD, Blu-ray, CD, vinyl, VHS or audiobook. Tip: use <b>Scan barcode</b> to fill in the details.</p>`,
-      wishlist: `<div class="big">⭐</div><h2>Your wishlist is empty</h2><p>Add something with <b>+</b> and choose <b>Want it (wishlist)</b>.</p>`,
-      loaned: `<div class="big">🤝</div><h2>Nothing is lent out</h2><p>Open an item and fill in <b>Lent out</b> to keep track of who has it.</p>`,
+      wishlist: `<div class="big">⭐</div><h2>${renamed('wishlist') ? `Nothing in ${esc(prefs.views.wishlist)} yet` : 'Your wishlist is empty'}</h2><p>Add something with <b>+</b> and choose <b>${esc($('#wishOption').textContent)}</b>.</p>`,
+      loaned: `<div class="big">🤝</div><h2>${renamed('loaned') ? `Nothing in ${esc(prefs.views.loaned)}` : 'Nothing is lent out'}</h2><p>Open an item and fill in <b>${esc(prefs.views.loaned)}</b> to keep track of who has it.</p>`,
     }[state.view];
+    empty.hidden = false;
+  } else if (!list.length && state.category !== 'All' && !state.query && !viewItems.some(i => i.category === state.category)) {
+    const c = catOf(state.category);
+    empty.innerHTML = `<div class="big">${esc(c.icon)}</div><h2>Nothing in ${esc(c.name)} yet</h2><p>Tap <b>+</b> to add the first one.</p>`;
     empty.hidden = false;
   } else if (!list.length) {
     empty.innerHTML = `<h2>Nothing matches</h2><p>Try a different search or filter.</p>`;
@@ -453,13 +547,52 @@ function render() {
 const dlg = $('#itemDialog');
 const form = $('#itemForm');
 
+// The usual formats, then any of your own you've typed before (e.g. "Paperback", "PS5").
+const formatList = () => [...FORMATS, ...[...new Set(live().map(i => i.format).filter(f => f && !FORMATS.includes(f)))].sort((a, b) => a.localeCompare(b))];
+
+// With no format given (a new category of your own), "Other…" is chosen so you can type it.
 function fillFormatSelect(value) {
   const sel = $('#formatSelect');
-  const custom = value && !FORMATS.includes(value);
-  sel.innerHTML = FORMATS.map(f => `<option${f === value ? ' selected' : ''}>${esc(f)}</option>`).join('') +
+  const list = formatList();
+  const custom = !value || !list.includes(value);
+  sel.innerHTML = list.map(f => `<option${f === value ? ' selected' : ''}>${esc(f)}</option>`).join('') +
     `<option value="__other"${custom ? ' selected' : ''}>Other…</option>`;
   $('#customFormatField').hidden = !custom;
-  $('#customFormat').value = custom ? value : '';
+  $('#customFormat').value = custom ? value || '' : '';
+}
+
+// The format a new item starts with: the one you use most in that category, or the usual one for its kind.
+function defaultFormat(cat) {
+  const n = new Map();
+  for (const i of live()) if (i.category === cat && i.format) n.set(i.format, (n.get(i.format) || 0) + 1);
+  return [...n].sort((a, b) => b[1] - a[1])[0]?.[0] || KIND_FORMAT[kindOf(cat)] || '';
+}
+
+// The category buttons and the Film & TV choices are built from your names each time the form opens.
+function buildCategoryField() {
+  const n = prefs.cats.length;
+  const box = $('#categoryField');
+  box.style.gridTemplateColumns = `repeat(${n <= 3 ? n : n === 4 ? 2 : 3}, 1fr)`;
+  box.innerHTML = prefs.cats.map(c =>
+    `<label><input type="radio" name="category" value="${esc(c.id)}"><span>${esc(c.name)}</span></label>`).join('');
+}
+
+function buildLabelFields(src) {
+  $('#labelFields').innerHTML = LABEL_FIELDS.map(f => {
+    const { name, options } = prefs.labels[f];
+    const opts = [...options];
+    // A choice this item has that's no longer in the list stays available, so saving doesn't drop it.
+    if (src[f] && !opts.some(o => o.value === src[f])) opts.push({ value: src[f], label: src[f] });
+    if (!opts.length) return '';
+    const cols = opts.length <= 4 ? opts.length : 3;
+    const live = f === 'style' && options.find(o => o.value === 'Live action');
+    return `<div class="field"><span>${esc(name)}</span>
+      <div class="segmented${cols === 4 ? ' four' : ''}" style="grid-template-columns:repeat(${cols},1fr)" role="radiogroup" aria-label="${esc(name)}">
+        ${opts.map(o => `<label><input type="radio" name="${f}" value="${esc(o.value)}"><span>${esc(o.label)}</span></label>`).join('')}
+      </div>
+      ${live ? `<small class="muted small">${esc(live.label)} = a live-action version of a cartoon, anime or game (e.g. The Lion King 2019, Sonic). Leave empty for ordinary films.</small>` : ''}
+    </div>`;
+  }).join('');
 }
 const currentFormat = () => ($('#formatSelect').value === '__other' ? $('#customFormat').value.trim() : $('#formatSelect').value);
 
@@ -479,15 +612,16 @@ function renderPhotos() {
 }
 
 function updateCreatorLabel() {
-  $('#creatorLabel').textContent = CREATOR_LABEL[form.category.value] || 'Creator';
-  $('#filmFields').hidden = form.category.value !== 'Movies';
-  $('#musicFields').hidden = form.category.value === 'Movies';
+  const cat = form.category.value;
+  $('#creatorLabel').textContent = catOf(cat)?.creator || 'Creator';
+  $('#filmFields').hidden = !isFilm(cat);
+  $('#musicFields').hidden = isFilm(cat);
 }
 
 // Film & TV label radios can be cleared by tapping the selected one again.
 const lastChecked = {};
 function setFilmLabels(src) {
-  Object.keys(FILM_LABELS).forEach(f => {
+  LABEL_FIELDS.forEach(f => {
     form.querySelectorAll(`input[name=${f}]`).forEach(r => { r.checked = r.value === src[f]; });
     lastChecked[f] = src[f] || '';
   });
@@ -497,14 +631,15 @@ function setFilmLabels(src) {
 }
 function onFilmLabelClick(e) {
   const r = e.target.closest('input[type=radio]');
-  if (!r || !(r.name in FILM_LABELS)) return;
+  if (!r || !LABEL_FIELDS.includes(r.name)) return;
   if (lastChecked[r.name] === r.value) { r.checked = false; lastChecked[r.name] = ''; }
   else lastChecked[r.name] = r.value;
 }
 
 function setRadio(name, value) {
-  const r = form.querySelector(`input[name=${name}][value="${value}"]`);
+  const r = form.querySelector(`input[name=${name}][value="${CSS.escape(String(value))}"]`);
   if (r) r.checked = true;
+  return !!r;
 }
 
 function checkDuplicatesLive() {
@@ -530,15 +665,19 @@ function openItem(item, prefill = null) {
   $('#itemDialogTitle').textContent = item ? 'Edit item' : 'Add item';
   $('#deleteBtn').hidden = !item;
   const src = item || prefill || {};
-  const category = src.category || (state.category !== 'All' ? state.category : 'Movies');
+  const category = src.category || (state.category !== 'All' ? state.category : prefs.cats[0].id);
+  buildCategoryField();
   setRadio('category', category);
   setRadio('status', src.status || (state.view === 'wishlist' ? 'wishlist' : 'owned'));
-  fillFormatSelect(src.format || DEFAULT_FORMAT[category]);
+  fillFormatSelect(src.format || defaultFormat(category));
   form.title.value = src.title || '';
   form.creator.value = src.creator || '';
   form.year.value = src.year || '';
   form.notes.value = src.notes || '';
-  setFilmLabels(item ? src : { media_type: 'Movie', ...src });
+  const hasMovie = prefs.labels.media_type.options.some(o => o.value === 'Movie');
+  const labels = item ? src : { ...(hasMovie ? { media_type: 'Movie' } : {}), ...src };
+  buildLabelFields(labels);
+  setFilmLabels(labels);
   DETAIL_FIELDS.forEach(f => { form[f].value = src[f] ?? ''; });
   $('#moreDetails').open = DETAIL_FIELDS.slice(0, 6).some(f => src[f]);
   $('#loanDetails').open = !!src.loaned_to;
@@ -588,8 +727,8 @@ async function saveItem(e) {
     dirty: true,
   };
   DETAIL_FIELDS.forEach(f => { item[f] = form[f].value.trim() || null; });
-  const film = item.category === 'Movies';
-  Object.keys(FILM_LABELS).forEach(f => { item[f] = film ? (form.querySelector(`input[name=${f}]:checked`)?.value || null) : null; });
+  const film = isFilm(item.category);
+  LABEL_FIELDS.forEach(f => { item[f] = film ? (form.querySelector(`input[name=${f}]:checked`)?.value || null) : null; });
   item.collection = film ? (form.collection.value.trim() || null) : null;
   item.genre = film ? null : (form.genre.value.trim() || null);
   item.subgenre = film ? null : (form.subgenre.value.trim() || null);
@@ -610,7 +749,7 @@ function showItem(item) {
   if (!filtered().some(i => i.id === item.id)) {
     Object.assign(state, {
       view: item.status === 'wishlist' ? 'wishlist' : 'owned', category: item.category, format: '', genre: '', inSet: false, query: '',
-      labels: { media_type: '', style: '', audience: '' },
+      labels: noLabels(),
     });
     $('#search').value = '';
     render();
@@ -691,7 +830,9 @@ async function applyResult(r, overwrite = false) {
   set(form.creator, r.creator);
   set(form.year, r.year);
   if (r.barcode) form.barcode.value = r.barcode;
-  if (r.category && (overwrite || !state.editing)) { setRadio('category', r.category); updateCreatorLabel(); }
+  // The result's category (Film & TV, Music, Audiobooks) is only used while one of those is chosen:
+  // a category of your own stays as it is.
+  if (r.category && (overwrite || !state.editing) && catOf(form.category.value)?.builtin && setRadio('category', r.category)) updateCreatorLabel();
   if (r.format && (overwrite || !state.editing)) fillFormatSelect(r.format);
   if (r.subgenre && !form.subgenre.value) form.subgenre.value = r.subgenre;
   ['media_type', 'style'].forEach(f => {
@@ -718,7 +859,7 @@ async function findDetails() {
   if (!navigator.onLine) { toast('You are offline. Finding details needs internet.'); return; }
   box.hidden = false;
   box.innerHTML = '<p class="muted">Searching…</p>';
-  const results = await searchOnline(q, form.category.value);
+  const results = await searchOnline(q, kindOf(form.category.value));
   if (!results.length) { box.innerHTML = '<p class="muted">Nothing found online. Check the spelling, or fill the details in yourself.</p>'; return; }
   box.innerHTML = results.map((r, n) => `
     <button type="button" class="result" data-n="${n}">
@@ -892,12 +1033,13 @@ async function fillConfigInputs() {
 
 async function refreshSettings() {
   const items = live().filter(owned);
-  const byCat = CATEGORIES.map(c => [catLabel(c), items.filter(i => i.category === c).length]);
+  fillProfileCard();
+  const byCat = prefs.cats.map(c => [c.name, items.filter(i => i.category === c.id).length]).filter(([, n], k) => n || prefs.cats[k].builtin);
   const byFormat = Object.entries(items.reduce((m, i) => (m[i.format] = (m[i.format] || 0) + 1, m), {})).sort((a, b) => b[1] - a[1]);
   const wish = live().length - items.length;
   const lent = items.filter(i => i.loaned_to).length;
   const spent = items.reduce((s, i) => s + (parseFloat(String(i.price || '').replace(',', '.')) || 0), 0);
-  $('#stats').innerHTML = [['Owned', items.length], ...byCat, ['Wishlist', wish], ['Lent out', lent], ...byFormat]
+  $('#stats').innerHTML = [['Owned', items.length], ...byCat, [prefs.views.wishlist, wish], [prefs.views.loaned, lent], ...byFormat]
     .map(([k, v]) => `<div class="stat"><b>${v}</b><span>${esc(k)}</span></div>`).join('') +
     (spent ? `<div class="stat"><b>${spent.toFixed(2)}</b><span>Total paid</span></div>` : '');
 
@@ -951,14 +1093,15 @@ async function saveFile(blob, name, title) {
 
 async function exportBackup() {
   const items = (await db.allItems()).filter(i => !i.deleted).map(({ dirty, ...rest }) => rest);
-  const blob = new Blob([JSON.stringify({ app: 'media-shelf', version: 2, exported_at: new Date().toISOString(), items }, null, 1)], { type: 'application/json' });
+  const { dirty, ...settings } = settingsRec; // your profile and names come along too
+  const blob = new Blob([JSON.stringify({ app: 'media-shelf', version: 2, exported_at: new Date().toISOString(), items, settings }, null, 1)], { type: 'application/json' });
   await saveFile(blob, `media-shelf-backup-${today()}.json`, 'Media Shelf backup');
 }
 
 async function exportCSV() {
   const cols = [
     ['Title', i => i.title], ['Artist / Director / Author', i => i.creator], ['Category', i => catLabel(i.category)], ['Format', i => i.format],
-    ['Type', i => i.media_type], ['Style', i => i.style], ['Audience', i => i.audience], ['Collection', i => i.collection],
+    ...LABEL_FIELDS.map(f => [prefs.labels[f].name, i => i[f] && optLabel(f, i[f])]), ['Collection', i => i.collection],
     ['Genre', i => i.genre], ['Genre detail', i => i.subgenre],
     ['Year', i => i.year], ['Status', i => (i.status === 'wishlist' ? 'Wishlist' : 'Owned')], ['Barcode', i => i.barcode],
     ['Edition', i => i.edition], ['Condition', i => i.condition], ['Price paid', i => i.price], ['Date bought', i => i.purchase_date],
@@ -998,6 +1141,11 @@ async function importBackup(e) {
       }
     }
     await db.putItems(updates);
+    // Settings from the file are used if they are newer than the ones here.
+    const s = !Array.isArray(data) && data.settings;
+    if (s && typeof s === 'object' && s.updated_at && !(settingsRec.updated_at && new Date(settingsRec.updated_at) >= new Date(s.updated_at))) {
+      await db.setMeta('settings', { ...s, dirty: true });
+    }
     await load();
     refreshSettings();
     const plural = n => `${n} item${n === 1 ? '' : 's'}`;
@@ -1099,9 +1247,13 @@ function wire() {
 
   form.addEventListener('submit', saveItem);
   $('#categoryField').addEventListener('change', () => {
-    // A disc format that doesn't fit the new category (a "DVD" album) switches to the usual one.
-    const film = form.category.value === 'Movies', fmt = currentFormat();
-    if (film ? AUDIO_FORMATS.includes(fmt) : VIDEO_FORMATS.includes(fmt)) { fillFormatSelect(DEFAULT_FORMAT[form.category.value]); checkDuplicatesLive(); }
+    // A format that doesn't fit the new category (a "DVD" album) switches to the usual one.
+    const cat = form.category.value, kind = kindOf(cat), fmt = currentFormat();
+    const wrong = kind === 'Movies' ? AUDIO_FORMATS.includes(fmt)
+      : kind ? VIDEO_FORMATS.includes(fmt)
+      // A category of your own: switch when none of its items has this format but some have another.
+      : live().some(i => i.category === cat && i.format) && !live().some(i => i.category === cat && i.format === fmt);
+    if (wrong) { fillFormatSelect(defaultFormat(cat)); checkDuplicatesLive(); }
     updateCreatorLabel();
   });
   $('#formatSelect').addEventListener('change', e => {
@@ -1138,6 +1290,25 @@ function wire() {
     settings.showModal();
   });
   $('#syncBadge').addEventListener('click', () => $('#settingsBtn').click());
+  // Profile: the name is saved a moment after you stop typing; the picture opens the adjuster as a circle.
+  let nameTimer;
+  const saveName = () => {
+    clearTimeout(nameTimer);
+    const name = $('#profileName').value.trim();
+    if (name !== ((settingsRec.profile || {}).name || '')) saveProfile({ name }).then(fillProfileCard);
+  };
+  $('#profileName').addEventListener('input', () => { clearTimeout(nameTimer); nameTimer = setTimeout(saveName, 600); });
+  $('#profileName').addEventListener('change', saveName);
+  $('#profileFile').addEventListener('change', pickProfilePhoto);
+  $('#profileRemove').addEventListener('click', async () => { await saveProfile({ photo: null }); fillProfileCard(); });
+  settings.addEventListener('close', saveName);
+  $('#customizeBtn').addEventListener('click', async () => {
+    const result = await openCustomize(prefs, live());
+    if (!result) return;
+    await saveSettings({ ...settingsRec, ...result });
+    refreshSettings();
+    toast('Names & categories saved');
+  });
   $('#cfgSave').addEventListener('click', async () => {
     const url = $('#cfgUrl').value.trim(), anonKey = $('#cfgKey').value.trim();
     if (url && !/^https:\/\/.+/.test(url)) return showAuthError('The project URL should start with https://');

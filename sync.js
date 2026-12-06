@@ -68,6 +68,8 @@ async function afterSignIn(session) {
   if (prevUser !== session.user_id) {
     const items = await db.allItems();
     await db.putItems(items.map(i => ({ ...i, dirty: true })));
+    const settings = await db.getMeta('settings');
+    if (settings) await db.setMeta('settings', { ...settings, dirty: true });
     await db.setMeta('lastPull', null);
     await db.setMeta('lastUser', session.user_id);
   }
@@ -97,6 +99,7 @@ export async function signOut(removeLocalData) {
   await db.setMeta('lastSync', null);
   if (removeLocalData) {
     await db.clearItems();
+    await db.setMeta('settings', null);
     await db.setMeta('lastPull', null);
     await db.setMeta('lastUser', null);
   }
@@ -167,6 +170,30 @@ export function repairSame(local, remote) {
   return changed ? out : null;
 }
 
+// ---------- your settings (profile, names & categories) ----------
+// They travel as one extra row in the same table, so no database change is needed. Its id is your
+// account id (the same on every device, and nobody else's), and it is marked "deleted" so older
+// copies of the app simply ignore it instead of showing it as an item.
+const SETTINGS_TITLE = 'Media Shelf settings';
+
+function settingsToRow(s, userId) {
+  const { dirty, updated_at, profile, ...rest } = s;
+  return {
+    id: userId, title: SETTINGS_TITLE, creator: null, year: null, category: '__settings__', format: null,
+    photo: profile?.photo || null, notes: null, created_at: updated_at, updated_at, deleted: true,
+    extra: { settings: { ...rest, profile: { ...profile, photo: null } } },
+  };
+}
+
+// Take the cloud copy if it is newer than this device's. Returns true when something changed.
+async function takeSettings(row) {
+  const local = await db.getMeta('settings');
+  if (local?.updated_at && !newer(row.updated_at, local.updated_at)) return false;
+  const s = row.extra?.settings || {};
+  await db.setMeta('settings', { ...s, profile: { ...(s.profile || {}), photo: row.photo || null }, updated_at: row.updated_at, dirty: false });
+  return true;
+}
+
 // Raised when a release needs every device to read the whole collection again once.
 const SYNC_VERSION = 2;
 
@@ -186,7 +213,17 @@ async function doSync() {
     if (!session) { emit('local'); return { changed: 0 }; }
     const h = headers(cfg, session.access_token);
     const base = `${cfg.url}/rest/v1/${TABLE}`;
+    const settingsId = session.user_id;
     let changed = 0;
+
+    // An older copy of the app may have saved the settings row as if it were an item: move it.
+    if (settingsId) {
+      const stray = await db.getItem(settingsId);
+      if (stray) {
+        if (await takeSettings({ updated_at: stray.updated_at, photo: stray.photos?.[0] || stray.photo, extra: { settings: stray.settings } })) changed++;
+        await db.deleteItem(settingsId);
+      }
+    }
 
     // 1. Pull changes from the cloud (everything, once, after an update that needs it)
     const fullPull = (await db.getMeta('syncVersion')) !== SYNC_VERSION;
@@ -198,6 +235,7 @@ async function doSync() {
       const rows = await res.json();
       const updates = [];
       for (const row of rows) {
+        if (row.id === settingsId) { if (await takeSettings(row)) changed++; continue; }
         const local = await db.getItem(row.id);
         if (!local || newer(row.updated_at, local.updated_at)) updates.push(fromRow(row));
         else if (time(row.updated_at) === time(local.updated_at)) {
@@ -234,6 +272,19 @@ async function doSync() {
         if (current && current.updated_at === item.updated_at) done.push({ ...current, dirty: false });
       }
       await db.putItems(done);
+    }
+
+    // 3. Send your settings if they changed here
+    const settings = settingsId && await db.getMeta('settings');
+    if (settings?.dirty && settings.updated_at) {
+      const res = await fetch(`${base}?on_conflict=id`, {
+        method: 'POST',
+        headers: { ...h, Prefer: 'resolution=merge-duplicates,return=minimal' },
+        body: JSON.stringify([settingsToRow(settings, settingsId)]),
+      });
+      if (!res.ok) throw await readError(res, 'Upload failed');
+      const current = await db.getMeta('settings');
+      if (current?.updated_at === settings.updated_at) await db.setMeta('settings', { ...current, dirty: false });
     }
 
     if (fullPull) await db.setMeta('syncVersion', SYNC_VERSION);

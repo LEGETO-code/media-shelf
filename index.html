@@ -110,40 +110,14 @@
 
         <div class="field">
           <span>Category</span>
-          <div class="segmented" id="categoryField" role="radiogroup" aria-label="Category">
-            <label><input type="radio" name="category" value="Movies" checked><span>Film &amp; TV</span></label>
-            <label><input type="radio" name="category" value="Music"><span>Music</span></label>
-            <label><input type="radio" name="category" value="Audiobooks"><span>Audiobooks</span></label>
-          </div>
+          <!-- Filled in from your category names when the form opens -->
+          <div class="segmented" id="categoryField" role="radiogroup" aria-label="Category"></div>
         </div>
 
         <fieldset class="film-fields" id="filmFields">
           <legend class="muted small">Optional. Tap a choice again to clear it.</legend>
-          <div class="field">
-            <span>Type</span>
-            <div class="segmented four" role="radiogroup" aria-label="Type">
-              <label><input type="radio" name="media_type" value="Movie"><span>Movie</span></label>
-              <label><input type="radio" name="media_type" value="TV series"><span>TV series</span></label>
-              <label><input type="radio" name="media_type" value="TV special"><span>TV special</span></label>
-              <label><input type="radio" name="media_type" value="Documentary"><span>Docu&shy;mentary</span></label>
-            </div>
-          </div>
-          <div class="field">
-            <span>Style</span>
-            <div class="segmented" role="radiogroup" aria-label="Style">
-              <label><input type="radio" name="style" value="Live action"><span>Live action</span></label>
-              <label><input type="radio" name="style" value="Animated"><span>Animated</span></label>
-              <label><input type="radio" name="style" value="Anime"><span>Anime</span></label>
-            </div>
-            <small class="muted small">Live action = a live-action version of a cartoon, anime or game (e.g. The Lion King 2019, Sonic). Leave empty for ordinary films.</small>
-          </div>
-          <div class="field">
-            <span>Audience</span>
-            <div class="segmented two" role="radiogroup" aria-label="Audience">
-              <label><input type="radio" name="audience" value="Kids &amp; family"><span>Kids &amp; family</span></label>
-              <label><input type="radio" name="audience" value="Adults"><span>Adults</span></label>
-            </div>
-          </div>
+          <!-- Type, Style and Audience, filled in from your choices when the form opens -->
+          <div id="labelFields" class="label-fields"></div>
           <label class="field">
             <span>Box set / collection</span>
             <input name="collection" list="datalistCollections" autocomplete="off" placeholder="e.g. Harry Potter Collection">
@@ -169,7 +143,7 @@
           <span>I…</span>
           <div class="segmented two" id="statusField" role="radiogroup" aria-label="Status">
             <label><input type="radio" name="status" value="owned" checked><span>Own it</span></label>
-            <label><input type="radio" name="status" value="wishlist"><span>Want it (wishlist)</span></label>
+            <label><input type="radio" name="status" value="wishlist"><span id="wishOption">Want it (wishlist)</span></label>
           </div>
         </div>
 
@@ -219,7 +193,7 @@
         </details>
 
         <details class="more" id="loanDetails">
-          <summary>Lent out</summary>
+          <summary id="loanSummary">Lent out</summary>
           <div class="two-col">
             <label class="field"><span>Lent to</span><input name="loaned_to" id="loanedTo" placeholder="Name"></label>
             <label class="field"><span>Since</span><input name="loaned_date" id="loanedDate" type="date"></label>
@@ -298,6 +272,25 @@
     </div>
     <div class="sheet-body">
       <section class="card">
+        <h3>Profile</h3>
+        <div class="profile-row">
+          <label class="avatar big" id="profileAvatar" for="profileFile" title="Choose a profile picture"></label>
+          <label class="field"><span>Your name</span><input id="profileName" maxlength="40" autocomplete="nickname" placeholder="Your name"></label>
+        </div>
+        <div class="row">
+          <label class="btn ghost"><input type="file" id="profileFile" accept="image/*" hidden><span id="profilePickText">Choose picture</span></label>
+          <button type="button" class="btn ghost" id="profileRemove" hidden>Remove picture</button>
+        </div>
+        <p class="muted">Shown at the top of the app, and on your other devices when sync is on.</p>
+      </section>
+
+      <section class="card">
+        <h3>Names &amp; categories</h3>
+        <p class="muted">Rename the tabs and categories, add categories of your own, and change the Type, Style and Audience choices.</p>
+        <button type="button" class="btn ghost wide" id="customizeBtn">Customise</button>
+      </section>
+
+      <section class="card">
         <h3>Appearance</h3>
         <div class="theme-choice" id="themeChoice" role="radiogroup" aria-label="Theme">
           <label><input type="radio" name="theme" value="auto"><span>Automatic</span></label>
@@ -356,6 +349,18 @@
         <p class="muted">Media Shelf version <span id="appVersion"></span></p>
       </section>
     </div>
+  </dialog>
+
+  <!-- Settings → Names & categories -->
+  <dialog id="customDialog" class="sheet">
+    <form id="customForm" method="dialog" novalidate>
+      <div class="sheet-head">
+        <button type="button" class="link" data-close>Cancel</button>
+        <h2>Names &amp; categories</h2>
+        <button type="submit" class="link strong">Save</button>
+      </div>
+      <div class="sheet-body" id="customBody"></div>
+    </form>
   </dialog>
 
   <div id="toast" class="toast" role="status" hidden></div>

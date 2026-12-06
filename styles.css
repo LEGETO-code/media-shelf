@@ -354,7 +354,9 @@ details.more > .field, details.more > .two-col, details.more > .btn { margin-top
 .film-fields[hidden] { display: none; }
 .film-fields legend { padding: 0 6px; }
 .segmented.four { grid-template-columns: repeat(4, 1fr); }
-.segmented.four span { font-size: 13px; padding: 9px 2px; hyphens: manual; }
+.segmented.four span { font-size: 13px; padding: 9px 2px; hyphens: auto; -webkit-hyphens: auto; overflow-wrap: anywhere; }
+.segmented span { overflow-wrap: anywhere; }
+.label-fields { display: contents; }
 .group-head {
   grid-column: 1 / -1; margin: 14px 0 -4px; font-size: 17px; display: flex; align-items: baseline; gap: 6px;
   padding-bottom: 6px; border-bottom: 1px solid var(--line);
@@ -409,6 +411,63 @@ details.more > .field, details.more > .two-col, details.more > .btn { margin-top
 .slider { display: grid; grid-template-columns: 90px 1fr 36px; align-items: center; gap: 10px; font-size: 14px; color: #ddd; }
 .slider input { width: 100%; accent-color: #f97316; }
 .slider output { text-align: right; font-variant-numeric: tabular-nums; color: #aaa; }
+
+/* A round crop for the profile picture */
+.crop-box.round { border-radius: 50%; }
+.crop-box.round .n, .crop-box.round .s, .crop-box.round .w, .crop-box.round .e { display: none; }
+
+/* Profile: top right, and in Settings */
+.icon-btn.profile {
+  width: auto; max-width: 48vw; min-width: 0; padding: 3px; gap: 8px;
+  display: flex; align-items: center; border-radius: 99px; margin-left: 8px;
+}
+.top .brand { flex-shrink: 0; }
+.icon-btn.profile .profile-name {
+  font-weight: 600; font-size: 15px; padding-left: 9px;
+  white-space: nowrap; overflow: hidden; text-overflow: ellipsis; min-width: 0;
+}
+@media (max-width: 359px) { .icon-btn.profile .profile-name { display: none; } }
+.avatar-wrap { position: relative; flex-shrink: 0; display: grid; }
+.avatar {
+  width: 34px; height: 34px; border-radius: 50%; overflow: hidden; flex-shrink: 0;
+  display: grid; place-items: center; background: var(--accent); color: var(--accent-text);
+  font-weight: 700; font-size: 16px; line-height: 1;
+}
+.avatar img { width: 100%; height: 100%; object-fit: cover; display: block; }
+.gear-mini {
+  position: absolute; right: -3px; bottom: -3px; width: 16px; height: 16px; border-radius: 50%;
+  background: var(--surface); color: var(--muted); display: grid; place-items: center; box-shadow: 0 0 0 1px var(--line);
+}
+.gear-mini svg { width: 12px; height: 12px; }
+.profile-row { display: grid; grid-template-columns: auto 1fr; gap: 14px; align-items: center; }
+.avatar.big { width: 72px; height: 72px; font-size: 30px; cursor: pointer; }
+
+/* Settings → Names & categories */
+.edit-list { display: grid; gap: 8px; }
+details.edit > summary { align-items: center; gap: 10px; }
+details.edit .sum { display: flex; align-items: center; gap: 8px; min-width: 0; flex: 1; }
+details.edit .sum-icon { font-size: 20px; }
+details.edit .sum-name { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+details.edit .sum-list { font-weight: 400; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; min-width: 0; }
+details.edit > summary > .muted { font-weight: 400; }
+details.edit > * + * { margin-top: 10px; }
+details.edit > summary + * { margin-top: 0; }
+.icon-name { display: grid; grid-template-columns: 72px 1fr; gap: 10px; }
+.icon-name input[data-k="icon"] { text-align: center; font-size: 20px; padding-left: 4px; padding-right: 4px; }
+.mini-row { display: flex; gap: 8px; }
+.mini-row .btn { flex: 1; min-height: 38px; padding: 6px 10px; font-size: 14px; }
+.opt-list { list-style: none; margin: 0; padding: 0; display: grid; gap: 6px; }
+.opt-list li { display: flex; gap: 8px; align-items: center; }
+.opt-list input {
+  flex: 1; min-width: 0; border: 1px solid var(--line); background: var(--surface);
+  border-radius: 10px; padding: 9px 11px; font-size: 16px; min-height: 42px;
+}
+.opt-list .n { color: var(--muted); font-size: 12px; min-width: 52px; text-align: right; white-space: nowrap; }
+.icon-x {
+  width: 36px; height: 36px; flex-shrink: 0; border-radius: 50%; border: 1px solid var(--line);
+  background: var(--surface); color: var(--danger); font-size: 18px; line-height: 1; padding: 0;
+}
+.icon-x:disabled { color: var(--muted); opacity: .35; cursor: default; }
 
 /* Scanner */
 dialog.scan {

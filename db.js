@@ -55,6 +55,7 @@ async function run(storeName, mode, fn) {
 export const allItems = () => run('items', 'readonly', s => s.getAll());
 export const getItem = id => run('items', 'readonly', s => s.get(id));
 export const putItem = item => run('items', 'readwrite', s => s.put(item));
+export const deleteItem = id => run('items', 'readwrite', s => s.delete(id));
 export const clearItems = () => run('items', 'readwrite', s => s.clear());
 
 export async function putItems(items) {
