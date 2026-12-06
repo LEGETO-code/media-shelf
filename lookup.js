@@ -12,9 +12,9 @@ const country = (() => {
   return m ? m[1].toUpperCase() : 'US';
 })();
 
-async function getJSON(url) {
+async function getJSON(url, timeout = TIMEOUT) {
   const ctrl = new AbortController();
-  const t = setTimeout(() => ctrl.abort(), TIMEOUT);
+  const t = setTimeout(() => ctrl.abort(), timeout);
   try {
     const res = await fetch(url, { signal: ctrl.signal, headers: { Accept: 'application/json' } });
     if (!res.ok) return null;
@@ -76,9 +76,9 @@ async function itunesSearch(query, category) {
 
 // Films and TV: Apple's search stopped returning films, so these come from Wikipedia (poster, year)
 // and Wikidata (director). Both are free, need no account and allow calls from the browser.
-const WIKI_FILMISH = /\b(film|movie|animated|anime|television|tv series|tv special|sitcom|miniseries|series|documentary)\b/i;
+const WIKI_FILMISH = /\b(film|movie|animated|anime|television|tv series|tv special|sitcom|miniseries|series|documentary|directed by)\b/i;
 // People, companies and soundtracks also mention "film" ("British film producer"): leave them out.
-const WIKI_NOT_A_TITLE = /\b(producer|actor|actress|filmmaker|director|screenwriter|composer|company|studio|distributor|album|soundtrack|song|character|novel|singer|musician|sound effect|franchise|festival|award)\b|^(music|loud|sound)\b/i;
+const WIKI_NOT_A_TITLE = /\b(producer|actor|actress|filmmaker|director|screenwriter|composer|company|studio|distributor|album|soundtrack|score|song|character|novel|singer|musician|sound effect|franchise|festival|award|pinball|video game)\b|^(music|loud|sound)\b/i;
 const WIKI_BY = /\b(film|series|sitcom|special|documentary|movie) (by|directed by|created by)\b/i;
 
 // Wikipedia often has no picture for TV series; Apple's TV store still has season artwork.
@@ -93,16 +93,146 @@ async function wikiQuery(api, params) {
   return getJSON(`${api}?${new URLSearchParams({ format: 'json', formatversion: 2, origin: '*', ...params })}`);
 }
 
-async function wikidataDirectors(qids) {
+// Film genres in a few broad groups (like the music genres), so the list stays short and useful.
+export const FILM_GENRES = ['Action & Adventure', 'Comedy', 'Drama', 'Crime & Thriller', 'Horror', 'Sci-Fi & Fantasy',
+  'Romance', 'Family', 'Musical', 'War & Western', 'History & Biography'];
+// Wikidata's detailed genres ("science fiction film", "sitcom"…) and the group each belongs to.
+const GENRE_RULES = [
+  [/science fiction|sci-fi|fantasy|space opera|cyberpunk|dystopi|sword and sorcery|time travel|fairy tale/, 'Sci-Fi & Fantasy'],
+  [/horror|slasher|zombie|vampire|splatter/, 'Horror'],
+  [/action|adventure|superhero|martial arts|disaster|swashbuckler|kaiju|wuxia/, 'Action & Adventure'],
+  [/thriller|crime|mystery|detective|heist|gangster|noir|police|legal drama|spy|suspense/, 'Crime & Thriller'],
+  [/comedy|sitcom|parody|satire|mockumentary|slapstick|buddy/, 'Comedy'],
+  [/romance|romantic|love story/, 'Romance'],
+  [/musical|music film|dance film|concert film/, 'Musical'],
+  [/\bwar\b|western/, 'War & Western'],
+  [/biograph|biopic|historical|history|period piece/, 'History & Biography'],
+  [/children|family|christmas/, 'Family'],
+  [/drama|coming-of-age|teen|sports/, 'Drama'],
+];
+// Wikidata lists a film's genres in no special order, and most films have several. So every genre
+// gets a vote; broad ones that come with almost anything (drama, family, musical) count for less.
+const GENRE_WEIGHT = { Comedy: 1.2, Drama: 0.6, Family: 0.7, Musical: 0.8, Romance: 0.9 };
+function mainGenre(labels) {
+  const score = new Map();
+  for (const raw of labels) {
+    const label = raw.toLowerCase();
+    let groups = /romantic comedy|rom-com/.test(label) ? ['Romance'] : GENRE_RULES.filter(([re]) => re.test(label)).map(([, g]) => g);
+    if (groups.length > 1) groups = groups.filter(g => g !== 'Drama'); // "crime drama" is crime, "war drama" is war
+    for (const g of groups) score.set(g, (score.get(g) || 0) + (GENRE_WEIGHT[g] || 1) / groups.length);
+  }
+  let best = null, top = 0;
+  for (const [g, s] of score) if (s > top + 1e-9) { best = g; top = s; } // ties: the one listed first
+  return best;
+}
+
+const WIKIDATA = 'https://www.wikidata.org/w/api.php';
+const ask = (ids, props) => wikiQuery(WIKIDATA, { action: 'wbgetentities', ids: ids.join('|'), props, languages: 'en' });
+
+// Ask Wikidata for many things at once, in groups of 50 (its limit), one group at a time (it limits fast callers).
+async function inGroups(ids, props) {
+  const out = {};
+  for (let i = 0; i < ids.length; i += 50) Object.assign(out, (await ask(ids.slice(i, i + 50), props))?.entities || {});
+  return out;
+}
+
+// Director(s) and main genre for each film or series (by Wikidata id).
+async function wikidataFilmInfo(qids) {
   if (!qids.length) return {};
-  const films = await wikiQuery('https://www.wikidata.org/w/api.php', { action: 'wbgetentities', ids: qids.join('|'), props: 'claims' });
-  const who = Object.fromEntries(qids.map(q => [q, (films?.entities?.[q]?.claims?.P57 || [])
-    .map(c => c.mainsnak?.datavalue?.value?.id).filter(Boolean).slice(0, 3)]));
-  const ids = [...new Set(Object.values(who).flat())];
-  if (!ids.length) return {};
-  const people = await wikiQuery('https://www.wikidata.org/w/api.php', { action: 'wbgetentities', ids: ids.slice(0, 50).join('|'), props: 'labels', languages: 'en' });
-  const name = id => people?.entities?.[id]?.labels?.en?.value;
-  return Object.fromEntries(Object.entries(who).map(([q, ps]) => [q, ps.map(name).filter(Boolean).join(', ')]));
+  const films = await inGroups(qids, 'claims');
+  // Preferred statements first, then in Wikidata's order.
+  const values = (q, p) => (films[q]?.claims?.[p] || []).slice().sort((a, b) => (b.rank === 'preferred') - (a.rank === 'preferred'))
+    .map(c => c.mainsnak?.datavalue?.value?.id).filter(Boolean);
+  const who = Object.fromEntries(qids.map(q => [q, values(q, 'P57').slice(0, 3)]));
+  const kinds = Object.fromEntries(qids.map(q => [q, values(q, 'P136').slice(0, 10)]));
+  const ids = [...new Set([...Object.values(who).flat(), ...Object.values(kinds).flat()])];
+  const names = ids.length ? await inGroups(ids, 'labels') : {};
+  const name = id => names[id]?.labels?.en?.value;
+  return Object.fromEntries(qids.map(q => [q, {
+    creator: who[q].map(name).filter(Boolean).join(', '),
+    genre: mainGenre(kinds[q].map(name).filter(Boolean)),
+  }]));
+}
+
+const sleep = ms => new Promise(r => setTimeout(r, ms));
+
+// Just the genres of many films at once (a small answer, unlike their full Wikidata records).
+async function wikidataGenres(qids) {
+  const labels = new Map(); // Wikidata id → its genre names
+  const ids = qids.filter(q => /^Q\d+$/.test(q));
+  for (let i = 0; i < ids.length; i += 80) {
+    const query = `SELECT ?item ?gLabel WHERE { VALUES ?item { ${ids.slice(i, i + 80).map(q => `wd:${q}`).join(' ')} }
+      ?item p:P136 ?st . ?st ps:P136 ?g . FILTER NOT EXISTS { ?st wikibase:rank wikibase:DeprecatedRank }
+      SERVICE wikibase:label { bd:serviceParam wikibase:language "en". } }`;
+    let data = null;
+    for (let tries = 0; tries < 3 && !data; tries++) {
+      if (tries) await sleep(2500);
+      data = await getJSON(`https://query.wikidata.org/sparql?format=json&query=${encodeURIComponent(query)}`, 30000);
+    }
+    for (const b of data?.results?.bindings || []) {
+      const id = b.item?.value?.split('/').pop(), label = b.gLabel?.value;
+      if (!id || !label) continue;
+      if (!labels.has(id)) labels.set(id, []);
+      labels.get(id).push(label);
+    }
+  }
+  return new Map([...labels].map(([id, ls]) => [id, mainGenre(ls)]));
+}
+
+/**
+ * Find a genre for each film or series: Wikipedia finds the page, Wikidata gives its genres.
+ * films: [{ id, title, year, media_type }]. Returns a Map of id → genre (only the ones found).
+ * onProgress(done, total) is called as it goes; stop() returning true ends it early.
+ */
+export async function findFilmGenres(films, { onProgress, stop } = {}) {
+  const page = new Map(); // film id → Wikidata id
+  let done = 0;
+  const plain = s => s.toLowerCase().replace(/\s*\([^)]*\)\s*$/, '').replace(/[^\p{L}\p{N}]+/gu, ' ').trim();
+  const lookUp = async f => {
+    const tv = /series|special/i.test(f.media_type || '');
+    // "Breaking Bad – Seasons 1–5", "Dumbo – Live Action": search for the name itself.
+    const name = f.title.split(/\s+[–—-]\s+/)[0].trim() || f.title;
+    const search = () => wikiQuery('https://en.wikipedia.org/w/api.php', {
+      action: 'query', generator: 'search', gsrsearch: `${name} ${f.year || ''} ${tv ? 'TV series' : 'film'}`, gsrlimit: 6,
+      prop: 'description|pageprops', ppprop: 'wikibase_item',
+    });
+    let data = await search();
+    if (!data) { await sleep(1500); data = await search(); } // Wikipedia was busy: one more try
+    const want = plain(name);
+    // The best page has the same name and the same year; otherwise the one Wikipedia lists first.
+    const score = (p, k) => {
+      const years = (`${p.title} ${p.description || ''}`.match(/\b(19|20)\d\d\b/g) || []).map(Number);
+      let s = -k * 0.1;
+      if (f.year && years.length) s += years.includes(f.year) ? 3 : years.some(y => Math.abs(y - f.year) <= 1) ? 2 : -2;
+      const t = plain(p.title);
+      s += t === want ? 3 : t.startsWith(want) || want.startsWith(t) ? 1 : 0;
+      return s;
+    };
+    const pages = (data?.query?.pages || []).sort((a, b) => (a.index ?? 99) - (b.index ?? 99))
+      .filter(p => {
+        const d = p.description || '';
+        return p.pageprops?.wikibase_item && WIKI_FILMISH.test(d) && (!WIKI_NOT_A_TITLE.test(d) || WIKI_BY.test(d)) && !/^List of/.test(p.title);
+      });
+    let best = null, top = -Infinity;
+    pages.forEach((p, k) => { const s = score(p, k); if (s > top) { best = p; top = s; } });
+    if (best) page.set(f.id, best.pageprops.wikibase_item);
+  };
+  // A few at a time: quick, but gentle with Wikipedia.
+  const queue = [...films];
+  await Promise.all([0, 1, 2].map(async () => {
+    while (queue.length && !stop?.()) {
+      const f = queue.shift();
+      try { await lookUp(f); } catch { /* skip this one */ }
+      onProgress?.(++done, films.length + 1);
+    }
+  }));
+  // Stopped early: the ones found so far are still finished off (one quick question to Wikidata).
+  const found = new Map();
+  if (!page.size) return found;
+  const genres = await wikidataGenres([...new Set(page.values())]);
+  for (const [id, q] of page) if (genres.get(q)) found.set(id, genres.get(q));
+  onProgress?.(films.length + 1, films.length + 1);
+  return found;
 }
 
 async function wikipediaFilmSearch(query) {
@@ -122,15 +252,17 @@ async function wikipediaFilmSearch(query) {
       return !WIKI_NOT_A_TITLE.test(d) || WIKI_BY.test(d);
     });
   const top = pages.slice(0, 10);
-  let directors = {};
-  try { directors = await wikidataDirectors(top.map(p => p.pageprops?.wikibase_item).filter(Boolean)); } catch { /* still show results */ }
+  let info = {};
+  try { info = await wikidataFilmInfo([...new Set(top.map(p => p.pageprops?.wikibase_item).filter(Boolean))]); } catch { /* still show results */ }
   const results = top.map(p => {
     const desc = p.description || '';
     const tv = /television|tv series|sitcom|miniseries|\bseries\b/i.test(desc) && !/\bfilm\b/i.test(desc);
     const special = /tv special|television special/i.test(desc);
+    const more = info[p.pageprops?.wikibase_item] || {};
     return {
       title: p.title.replace(/\s*\((?:\d{4} )?(?:[\w-]+ )?(?:film|movie|TV series|television series|miniseries)\)$/i, ''),
-      creator: directors[p.pageprops?.wikibase_item] || (desc.match(/\b(?:by|directed by) ([^,;(]+)$/i)?.[1] || '').trim(),
+      creator: more.creator || (desc.match(/\b(?:by|directed by) ([^,;(]+)$/i)?.[1] || '').trim(),
+      genre: more.genre || null,
       year: year((desc.match(/\b(19|20)\d\d\b/) || p.title.match(/\b(19|20)\d\d\b/) || [])[0]),
       cover: p.thumbnail?.source || null,
       category: 'Movies',

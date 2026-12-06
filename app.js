@@ -1,13 +1,13 @@
 import * as db from './db.js';
 import * as sync from './sync.js';
-import { searchOnline, lookupBarcode, coverToDataURL } from './lookup.js';
+import { searchOnline, lookupBarcode, coverToDataURL, FILM_GENRES, findFilmGenres } from './lookup.js';
 import { openScanner, readText, fileToCanvas } from './scanner.js';
 import { editPhoto } from './editor.js';
 import { extractFeatures, featuresUpToDate, findMatches, STRONG, FEATURE_VERSION } from './match.js';
 import { resolvePrefs, LABEL_FIELDS, VIEW_NAMES } from './prefs.js';
 import { openCustomize } from './customize.js';
 
-const APP_VERSION = '2.6.0';
+const APP_VERSION = '2.7.0';
 // Film & TV labels (Type, Style, Audience) plus the box set. Each is optional; tap a selected choice again to clear it.
 // Their names and choices can be changed in Settings → Names & categories (see prefs.js).
 const FILM_FIELDS = [...LABEL_FIELDS, 'collection'];
@@ -37,7 +37,7 @@ const $ = sel => document.querySelector(sel);
 const state = {
   items: [], view: 'owned', category: 'All', format: '', query: '',
   labels: noLabels(), inSet: false, genre: '',
-  sort: ['title', 'recent', 'creator', 'year', 'format'].includes(localStorage.getItem('sort')) ? localStorage.getItem('sort') : 'title',
+  sort: ['title', 'recent', 'creator', 'year', 'format', 'genre'].includes(localStorage.getItem('sort')) ? localStorage.getItem('sort') : 'title',
   editing: null, photos: [], cover: null, prefill: null,
 };
 
@@ -360,6 +360,8 @@ function filtered() {
     creator: (a, b) => (!a.creator - !b.creator) || byKey(a.creator, b.creator) || byTitle(a, b),
     year: (a, b) => (b.year || 0) - (a.year || 0) || byTitle(a, b),
     format: (a, b) => (a.format || '').localeCompare(b.format || '') || byTitle(a, b),
+    // By genre, then A–Z; items without a genre go last.
+    genre: (a, b) => (!a.genre - !b.genre) || (a.genre || '').localeCompare(b.genre || '') || byTitle(a, b),
   }[state.sort] || byTitle;
   return list.sort(by);
 }
@@ -393,13 +395,13 @@ function renderGenreFilters(viewItems) {
 
 // Film & TV filter chips (Type / Style / Audience) and the box sets chip.
 function renderLabelFilters(viewItems) {
-  $('#datalistGenres').innerHTML = [...new Set([...GENRES, ...live().map(i => i.genre).filter(Boolean)])].map(g => `<option value="${esc(g)}">`).join('');
+  $('#datalistGenres').innerHTML = [...new Set([...GENRES, ...live().filter(i => !isFilm(i.category)).map(i => i.genre).filter(Boolean)])].map(g => `<option value="${esc(g)}">`).join('');
+  $('#datalistFilmGenres').innerHTML = [...new Set([...FILM_GENRES, ...live().filter(i => isFilm(i.category)).map(i => i.genre).filter(Boolean)])].map(g => `<option value="${esc(g)}">`).join('');
   $('#datalistSubgenres').innerHTML = [...new Set(live().map(i => i.subgenre).filter(Boolean))].sort().map(g => `<option value="${esc(g)}">`).join('');
   if (state.category !== 'All' && !isFilm(state.category)) {
     state.labels = noLabels(); state.inSet = false;
     return renderGenreFilters(viewItems);
   }
-  state.genre = '';
   const films = viewItems.filter(i => isFilm(i.category) && (state.category === 'All' || i.category === state.category));
   const show = films.some(i => FILM_FIELDS.some(f => i[f]));
   const box = $('#labelFilters');
@@ -410,7 +412,7 @@ function renderLabelFilters(viewItems) {
   } else {
     // Count what each chip would show, given the other chips already chosen.
     const countFor = (field, value) => films.filter(i => i[field] === value && (!state.format || i.format === state.format) &&
-      Object.entries(state.labels).every(([f, v]) => f === field || !v || i[f] === v)).length;
+      (!state.genre || i.genre === state.genre) && Object.entries(state.labels).every(([f, v]) => f === field || !v || i[f] === v)).length;
     box.innerHTML = LABEL_FIELDS.map(field => {
       const { name, options } = prefs.labels[field];
       // Your choices in your order, then any value an item has that isn't in the list (so nothing is unreachable).
@@ -423,7 +425,8 @@ function renderLabelFilters(viewItems) {
     }).join('');
   }
   // "Box sets & collections": show only films that belong to one, grouped by set.
-  const inSets = films.filter(i => i.collection && (!state.format || i.format === state.format) && Object.entries(state.labels).every(([f, v]) => !v || i[f] === v)).length;
+  const inSets = films.filter(i => i.collection && (!state.format || i.format === state.format) && (!state.genre || i.genre === state.genre) &&
+    Object.entries(state.labels).every(([f, v]) => !v || i[f] === v)).length;
   if (show && (state.inSet || films.some(i => i.collection))) {
     box.insertAdjacentHTML('beforeend', `<div class="chip-group"><button type="button" class="chip${state.inSet ? ' active' : ''}" data-toggle="inSet" aria-pressed="${!!state.inSet}"${chipOff(inSets, state.inSet)}>Box sets &amp; collections <span class="count">${inSets}</span></button></div>`);
   } else state.inSet = false;
@@ -480,23 +483,37 @@ function render() {
   const formats = [...new Set(viewItems.filter(i => state.category === 'All' || i.category === state.category)
     .map(i => i.format).filter(Boolean))].sort((a, b) => a.localeCompare(b));
   if (state.format && !formats.includes(state.format)) state.format = '';
-  $('#formatFilter').innerHTML = '<option value="">All formats</option>' + formats.map(f => `<option${f === state.format ? ' selected' : ''}>${esc(f)}</option>`).join('');
+  // On a phone the three menus share one row, so the "all" choices use the shorter words.
+  const narrow = innerWidth < 480;
+  $('#formatFilter').innerHTML = `<option value="">${narrow ? 'Formats' : 'All formats'}</option>` + formats.map(f => `<option${f === state.format ? ' selected' : ''}>${esc(f)}</option>`).join('');
+  // The genres found in this category, A–Z.
+  const genres = [...new Set(viewItems.filter(i => state.category === 'All' || i.category === state.category)
+    .map(i => i.genre).filter(Boolean))].sort((a, b) => a.localeCompare(b));
+  if (state.genre && !genres.includes(state.genre)) state.genre = '';
+  const genreMenu = $('#genreFilter');
+  genreMenu.disabled = !genres.length;
+  genreMenu.innerHTML = genres.length
+    ? `<option value="">${narrow ? 'Genres' : 'All genres'}</option>` + genres.map(g => `<option${g === state.genre ? ' selected' : ''}>${esc(g)}</option>`).join('')
+    : `<option value="">${narrow ? 'Genres' : 'No genres yet'}</option>`;
   renderLabelFilters(viewItems);
 
   const list = filtered();
-  const grouped = state.inSet;
+  // Box sets: one heading per set. Sorted by genre: one heading per genre.
+  const groupOf = state.inSet ? i => i.collection : state.sort === 'genre' ? i => i.genre || 'No genre' : null;
+  const grouped = !!groupOf;
   const card = i => `
     <button class="item" type="button" data-id="${esc(i.id)}">
       ${thumbHTML(i)}
       <div class="info">
         <div class="title">${esc(i.title)}</div>
         <div class="creator">${esc([i.creator, i.year].filter(Boolean).join(' · ')) || '&nbsp;'}</div>
-        ${i.collection && !grouped ? `<div class="collection">${esc(i.collection)}</div>` : ''}
+        ${i.collection && !state.inSet ? `<div class="collection">${esc(i.collection)}</div>` : ''}
         ${!isFilm(i.category) && i.subgenre ? `<div class="collection">${esc(i.subgenre)}</div>` : ''}
         <div class="tags">
           <span class="tag">${esc(i.format || '—')}</span>
-          ${isFilm(i.category) && (i.media_type || i.style || i.audience)
+          ${isFilm(i.category) && (i.media_type || i.style || i.audience || i.genre)
             ? ['media_type', 'style'].filter(f => i[f]).map(f => `<span class="tag cat-Movies">${esc(optLabel(f, i[f]))}</span>`).join('') +
+              (i.genre ? `<span class="tag genre">${esc(i.genre)}</span>` : '') +
               (i.audience ? `<span class="tag${AUDIENCE_CLASS[i.audience] || ''}">${esc(optLabel('audience', i.audience))}</span>` : '')
             : !isFilm(i.category) && i.genre ? `<span class="tag cat-${esc(kindOf(i.category))}">${esc(i.genre)}</span>`
             : `<span class="tag cat-${esc(kindOf(i.category))}">${esc(catLabel(i.category))}</span>`}
@@ -510,8 +527,8 @@ function render() {
     const count = n => `${n} ${n === 1 ? 'title' : 'titles'}`;
     let name, head;
     for (const i of list) {
-      if (!head || name !== i.collection) {
-        name = i.collection;
+      if (!head || name !== groupOf(i)) {
+        name = groupOf(i);
         head = document.createElement('h3');
         head.className = 'group-head';
         head.dataset.n = 0;
@@ -627,6 +644,7 @@ function setFilmLabels(src) {
   });
   form.collection.value = src.collection || '';
   form.genre.value = src.genre || '';
+  form.film_genre.value = src.genre || '';
   form.subgenre.value = src.subgenre || '';
 }
 function onFilmLabelClick(e) {
@@ -730,7 +748,7 @@ async function saveItem(e) {
   const film = isFilm(item.category);
   LABEL_FIELDS.forEach(f => { item[f] = film ? (form.querySelector(`input[name=${f}]:checked`)?.value || null) : null; });
   item.collection = film ? (form.collection.value.trim() || null) : null;
-  item.genre = film ? null : (form.genre.value.trim() || null);
+  item.genre = (film ? form.film_genre.value : form.genre.value).trim() || null;
   item.subgenre = film ? null : (form.subgenre.value.trim() || null);
   item.barcode = barcode || null;
   if (item.loaned_to && !item.loaned_date) item.loaned_date = today();
@@ -835,6 +853,10 @@ async function applyResult(r, overwrite = false) {
   if (r.category && (overwrite || !state.editing) && catOf(form.category.value)?.builtin && setRadio('category', r.category)) updateCreatorLabel();
   if (r.format && (overwrite || !state.editing)) fillFormatSelect(r.format);
   if (r.subgenre && !form.subgenre.value) form.subgenre.value = r.subgenre;
+  if (r.genre) {
+    const input = isFilm(form.category.value) ? form.film_genre : form.genre;
+    if (overwrite || !input.value) input.value = r.genre;
+  }
   ['media_type', 'style'].forEach(f => {
     if (!r[f]) return;
     const current = form.querySelector(`input[name=${f}]:checked`)?.value;
@@ -1034,6 +1056,7 @@ async function fillConfigInputs() {
 async function refreshSettings() {
   const items = live().filter(owned);
   fillProfileCard();
+  refreshGenreCard();
   const byCat = prefs.cats.map(c => [c.name, items.filter(i => i.category === c.id).length]).filter(([, n], k) => n || prefs.cats[k].builtin);
   const byFormat = Object.entries(items.reduce((m, i) => (m[i.format] = (m[i.format] || 0) + 1, m), {})).sort((a, b) => b[1] - a[1]);
   const wish = live().length - items.length;
@@ -1068,6 +1091,61 @@ async function refreshSettings() {
   }
   $('#storageInfo').textContent = info;
   $('#appVersion').textContent = APP_VERSION;
+}
+
+// ---------- film genres ----------
+// Films and series without a genre can have one looked up on Wikipedia / Wikidata, all at once.
+// Only empty genres are filled; anything you set yourself is never changed.
+let genreRun = null;
+const filmsWithoutGenre = () => live().filter(i => isFilm(i.category) && !i.genre);
+
+function refreshGenreCard() {
+  const missing = filmsWithoutGenre().length;
+  $('#genreCard').hidden = !missing && !genreRun;
+  if (genreRun) return;
+  $('#genreProgress').hidden = true;
+  $('#genreFillBtn').textContent = 'Fill in genres';
+  $('#genreInfo').textContent = `${missing} film${missing === 1 ? '' : 's'} and series ${missing === 1 ? 'has' : 'have'} no genre yet. ` +
+    'The app can look them up on Wikipedia and fill them in (a minute or two, needs internet). You can change any of them afterwards.';
+}
+
+async function fillGenres() {
+  if (genreRun) { genreRun.stopped = true; $('#genreFillBtn').textContent = 'Stopping…'; return; }
+  const films = filmsWithoutGenre();
+  if (!films.length) return;
+  if (!navigator.onLine) return toast('You are offline. Looking up genres needs internet.');
+  const run = genreRun = { stopped: false };
+  const bar = $('#genreProgress');
+  bar.hidden = false; bar.firstElementChild.style.width = '0%';
+  $('#genreFillBtn').textContent = 'Stop';
+  let found = new Map();
+  try {
+    found = await findFilmGenres(films.map(f => ({ id: f.id, title: f.title, year: f.year, media_type: f.media_type })), {
+      stop: () => run.stopped,
+      onProgress: (done, total) => {
+        bar.firstElementChild.style.width = `${Math.round(100 * done / total)}%`;
+        $('#genreInfo').textContent = done < total - 1 ? `Looking up ${done + 1} of ${films.length}…` : 'Almost done…';
+      },
+    });
+    // Save into the latest copy of each item, and only where there is still no genre.
+    const current = new Map((await db.allItems()).map(i => [i.id, i]));
+    const now = new Date().toISOString();
+    const updates = [];
+    for (const [id, genre] of found) {
+      const cur = current.get(id);
+      if (cur && !cur.deleted && !cur.genre) updates.push({ ...cur, genre, updated_at: now, dirty: true });
+    }
+    await db.putItems(updates);
+    await load();
+    toast(updates.length ? `Added a genre to ${updates.length} of ${films.length}. Tap an item to change its genre.`
+      : run.stopped ? 'Stopped' : 'No genres were found. Please try again later.', 5000);
+    if (updates.length) scheduleSync();
+  } catch (err) {
+    toast(`Looking up genres stopped: ${err.message}`);
+  } finally {
+    genreRun = null;
+    refreshGenreCard();
+  }
 }
 
 function showAuthError(msg) {
@@ -1228,6 +1306,8 @@ function wire() {
   });
   $('#scanSearchBtn').addEventListener('click', checkByCamera);
   $('#formatFilter').addEventListener('change', e => { state.format = e.target.value; render(); toResults(); });
+  $('#genreFilter').addEventListener('change', e => { state.genre = e.target.value; render(); toResults(); });
+  $('#genreFillBtn').addEventListener('click', fillGenres);
   $('#labelFilters').addEventListener('click', e => {
     const c = e.target.closest('.chip'); if (!c) return;
     if (c.dataset.toggle === 'inSet') { state.inSet = !state.inSet; render(); return toResults(); }

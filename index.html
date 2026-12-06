@@ -55,11 +55,15 @@
       </button>
     </div>
     <div class="toolbar-row">
-      <select id="formatFilter" aria-label="Filter by format"><option value="">All formats</option></select>      <select id="sort" aria-label="Sort">
+      <select id="formatFilter" aria-label="Filter by format"><option value="">All formats</option></select>
+      <select id="genreFilter" aria-label="Filter by genre"><option value="">All genres</option></select>
+      <select id="sort" aria-label="Sort">
         <option value="title">Title A–Z</option>
-        <option value="recent">Recently added</option>        <option value="creator">Artist / Director / Author</option>
+        <option value="recent">Recently added</option>
+        <option value="creator">Artist / Director / Author</option>
         <option value="year">Year</option>
         <option value="format">Format</option>
+        <option value="genre">Genre A–Z</option>
       </select>
     </div>
   </div>
@@ -118,6 +122,11 @@
           <legend class="muted small">Optional. Tap a choice again to clear it.</legend>
           <!-- Type, Style and Audience, filled in from your choices when the form opens -->
           <div id="labelFields" class="label-fields"></div>
+          <label class="field">
+            <span>Genre</span>
+            <input name="film_genre" list="datalistFilmGenres" autocomplete="off" placeholder="e.g. Comedy, Action &amp; Adventure">
+            <datalist id="datalistFilmGenres"></datalist>
+          </label>
           <label class="field">
             <span>Box set / collection</span>
             <input name="collection" list="datalistCollections" autocomplete="off" placeholder="e.g. Harry Potter Collection">
@@ -288,6 +297,13 @@
         <h3>Names &amp; categories</h3>
         <p class="muted">Rename the tabs and categories, add categories of your own, and change the Type, Style and Audience choices.</p>
         <button type="button" class="btn ghost wide" id="customizeBtn">Customise</button>
+      </section>
+
+      <section class="card" id="genreCard" hidden>
+        <h3>Film &amp; TV genres</h3>
+        <p class="muted" id="genreInfo"></p>
+        <div class="progress" id="genreProgress" hidden><div></div></div>
+        <button type="button" class="btn ghost wide" id="genreFillBtn">Fill in genres</button>
       </section>
 
       <section class="card">

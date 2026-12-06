@@ -121,7 +121,10 @@ h1 { font-size: 22px; margin: 0; letter-spacing: -.02em; white-space: nowrap; }
 .tabs .count { opacity: .6; font-weight: 400; margin-left: 2px; }
 
 .toolbar { padding: 0 max(16px, env(safe-area-inset-left)) 12px; display: grid; gap: 8px; }
-.toolbar-row { display: grid; grid-template-columns: repeat(auto-fit, minmax(140px, 1fr)); gap: 8px; }
+.toolbar-row { display: grid; grid-template-columns: repeat(auto-fit, minmax(100px, 1fr)); gap: 8px; }
+.toolbar .toolbar-row select { min-width: 0; text-overflow: ellipsis; }
+.toolbar select:disabled { opacity: .5; }
+@media (max-width: 719px) { .toolbar .toolbar-row select { padding-left: 10px; padding-right: 6px; } }
 .toolbar input, .toolbar select {
   width: 100%; border: 1px solid var(--line); background: var(--surface);
   border-radius: 10px; padding: 10px 12px; min-height: 42px;
@@ -364,6 +367,7 @@ details.more > .field, details.more > .two-col, details.more > .btn { margin-top
 .group-head:first-child { margin-top: 0; }
 .group-head span { color: var(--muted); font-weight: 400; font-size: 14px; }
 
+.tag.genre { color: var(--text); }
 .tag.loan { background: color-mix(in srgb, #eab308 22%, transparent); color: var(--text); }
 .tag.wish { background: color-mix(in srgb, var(--accent) 20%, transparent); color: var(--text); }
 .item .thumb.cover { object-fit: cover; }
