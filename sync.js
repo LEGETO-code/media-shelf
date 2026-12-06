@@ -4,6 +4,7 @@
 // most recently, then push local changes. Deletions are kept as "tombstones" so they sync too.
 import * as db from './db.js';
 import { DEFAULT_CONFIG } from './config.js';
+import { itemAsText, picText } from './pics.js';
 
 const TABLE = 'media_items';
 const PULL_PAGE = 20;
@@ -220,7 +221,7 @@ async function doSync() {
     if (settingsId) {
       const stray = await db.getItem(settingsId);
       if (stray) {
-        if (await takeSettings({ updated_at: stray.updated_at, photo: stray.photos?.[0] || stray.photo, extra: { settings: stray.settings } })) changed++;
+        if (await takeSettings({ updated_at: stray.updated_at, photo: await picText(stray.photos?.[0] || stray.photo), extra: { settings: stray.settings } })) changed++;
         await db.deleteItem(settingsId);
       }
     }
@@ -251,14 +252,16 @@ async function doSync() {
       if (rows.length < PULL_PAGE) break;
     }
 
-    // 2. Push local changes to the cloud
+    // 2. Push local changes to the cloud (pictures kept as files on the device travel as text)
     const dirty = (await db.allItems()).filter(i => i.dirty);
+    const pushed = [];
     for (let i = 0; i < dirty.length; i += PUSH_BATCH) {
       const batch = dirty.slice(i, i + PUSH_BATCH);
+      const rows = await Promise.all(batch.map(async item => toRow(await itemAsText(item))));
       const res = await fetch(`${base}?on_conflict=id`, {
         method: 'POST',
         headers: { ...h, Prefer: 'resolution=merge-duplicates,return=minimal' },
-        body: JSON.stringify(batch.map(toRow)),
+        body: JSON.stringify(rows),
       });
       if (!res.ok) {
         const err = await readError(res, 'Upload failed');
@@ -272,6 +275,7 @@ async function doSync() {
         if (current && current.updated_at === item.updated_at) done.push({ ...current, dirty: false });
       }
       await db.putItems(done);
+      done.forEach(d => pushed.push({ id: d.id, updated_at: d.updated_at }));
     }
 
     // 3. Send your settings if they changed here
@@ -289,7 +293,7 @@ async function doSync() {
 
     if (fullPull) await db.setMeta('syncVersion', SYNC_VERSION);
     await db.setMeta('lastSync', new Date().toISOString());
-    emit('synced', { changed });
+    emit('synced', { changed, pushed });
     return { changed };
   } catch (err) {
     emit(navigator.onLine ? 'error' : 'offline', { message: err.message });

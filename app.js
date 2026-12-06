@@ -4,10 +4,11 @@ import { searchOnline, lookupBarcode, coverToDataURL, FILM_GENRES, findFilmGenre
 import { openScanner, readText, fileToCanvas } from './scanner.js';
 import { editPhoto } from './editor.js';
 import { extractFeatures, featuresUpToDate, findMatches, STRONG, FEATURE_VERSION } from './match.js';
+import { isBlob, isDataURL, picSig, picURL, itemAsText } from './pics.js';
 import { resolvePrefs, LABEL_FIELDS, VIEW_NAMES } from './prefs.js';
 import { openCustomize } from './customize.js';
 
-const APP_VERSION = '2.9.0';
+const APP_VERSION = '2.10.0';
 // Film & TV labels (Type, Style, Audience) plus the box set. Each is optional; tap a selected choice again to clear it.
 // Their names and choices can be changed in Settings → Names & categories (see prefs.js).
 const FILM_FIELDS = [...LABEL_FIELDS, 'collection'];
@@ -112,12 +113,22 @@ function lev(a, b) {
 }
 const compact = s => sortKey(s).replace(/[^a-z0-9]+/g, '');
 const trigrams = s => { const set = new Set(); for (let i = 0; i + 3 <= s.length; i++) set.add(s.slice(i, i + 3)); return set; };
-function textMatches(text) {
-  const seen = new Set(words(text));
+// Goes through a few thousand items at a time, so the page carries on in between (with tens of thousands
+// of items, one go held it up for almost half a second).
+async function textMatches(text) {
+  const seen = new Set(words(text)), seenList = [...seen];
   const textTri = trigrams(norm(text).replace(/[^a-z0-9]+/g, ''));
-  const has = w => seen.has(w) || (w.length >= 5 && [...seen].some(o => lev(o, w) <= 1));
-  const results = [];
-  for (const item of live()) {
+  // Many titles share words, so each word is only looked up once.
+  const known = new Map();
+  const has = w => {
+    let r = known.get(w);
+    if (r === undefined) known.set(w, (r = seen.has(w) || (w.length >= 5 && seenList.some(o => lev(o, w) <= 1))));
+    return r;
+  };
+  const results = [], list = live();
+  for (let k = 0; k < list.length; k++) {
+    if (k && k % 3000 === 0) await new Promise(r => setTimeout(r));
+    const item = list[k];
     let tw = words(item.title).filter(w => !STOP.has(w));
     if (!tw.length) tw = words(item.title);
     if (!tw.length) continue;
@@ -149,15 +160,15 @@ function findDuplicates({ id, title, format, barcode }) {
 
 // ---------- picture fingerprints (for "Do I already have it?") ----------
 // Only a small note per picture is kept in memory (is it done? for which picture?); the fingerprints
-// themselves stay in storage and are read when a scan needs them.
+// themselves stay in storage and are read a part at a time when a scan needs them.
 const featureMeta = new Map(); // key -> { sig, v, failed }
 const metaOf = rec => rec && { sig: rec.sig, v: rec.v, failed: rec.failed };
-const imgSig = src => `${src.length}:${src.slice(-24)}`;
 const refImages = item => [item.photos?.[0], item.cover].filter((v, n, a) => v && a.indexOf(v) === n);
+const isWeb = src => typeof src === 'string' && /^https?:/i.test(src);
 
 async function loadImage(src) {
   const img = new Image();
-  if (!src.startsWith('data:')) img.crossOrigin = 'anonymous';
+  if (isWeb(src)) img.crossOrigin = 'anonymous';
   img.src = src;
   await img.decode();
   return img;
@@ -167,56 +178,146 @@ async function loadImage(src) {
 const RETRY_FAILED = 7 * 24 * 3600 * 1000;
 const fresh = (rec, sig) => rec && rec.sig === sig && featuresUpToDate(rec) && !(rec.failed && Date.now() - rec.failed > RETRY_FAILED);
 
-// Read the notes for all pictures in one go (once per session).
+// Read the notes for all pictures (once per session), a few hundred at a time.
 let metaLoaded = false;
 async function loadFeatureMeta() {
   if (metaLoaded) return;
-  for (const rec of await db.allFeatures()) featureMeta.set(rec.key, metaOf(rec));
+  await db.eachQuick(recs => { for (const rec of recs) featureMeta.set(rec.key, metaOf(rec)); });
   metaLoaded = true;
 }
 
-// Make (and store) the fingerprint of one picture. Returns the full fingerprint, or null when offline.
-async function makeFeature(item, n, src) {
-  const key = `${item.id}:${n}`, sig = imgSig(src);
-  if (!src.startsWith('data:') && !navigator.onLine) return null; // try again when online
-  let rec;
-  try {
-    rec = { key, item: item.id, sig, ...(await extractFeatures(await loadImage(src), 'ref')) };
-  } catch {
-    rec = { key, item: item.id, sig, v: FEATURE_VERSION, n: 0, desc: new Uint8Array(0), pts: new Float32Array(0), failed: Date.now() };
+// Fingerprints are made in a background thread where the browser allows it (fingerprint-worker.js),
+// so the app stays smooth however many there are to make. Otherwise they are made here, in quiet moments.
+const WORKER_OFF = new Error('No background thread');
+let fpWorker = null, fpOff = !(window.Worker && window.OffscreenCanvas && window.createImageBitmap), fpMisses = 0, fpSeq = 0;
+const fpWaiting = new Map();
+function stopWorker() {
+  fpOff = true;
+  if (!fpWorker) return;
+  fpWorker.terminate();
+  fpWorker.setReady(false);
+  fpWorker = null;
+  for (const w of fpWaiting.values()) w.bad(WORKER_OFF);
+  fpWaiting.clear();
+}
+function fingerprintWorker() {
+  if (fpOff) return null;
+  if (!fpWorker) {
+    try { fpWorker = new Worker('fingerprint-worker.js'); } catch { fpOff = true; return null; }
+    const w = fpWorker;
+    w.ready = new Promise(ok => { w.setReady = ok; setTimeout(() => ok(false), 15000); });
+    w.ready.then(ok => { if (!ok && fpWorker === w) stopWorker(); });
+    w.onmessage = ({ data }) => {
+      if (data.ready) return w.setReady(true);
+      if (data.fatal) return stopWorker();
+      const job = fpWaiting.get(data.id);
+      if (!job) return;
+      if (data.progress != null) return job.progress?.(data.progress);
+      fpWaiting.delete(data.id);
+      if (data.error) job.bad(new Error(data.error)); else job.ok(data.found || data.f);
+    };
+    w.onerror = e => { e.preventDefault?.(); stopWorker(); };
   }
+  return fpWorker;
+}
+async function extractInWorker(src, kind = 'ref') {
+  const w = fingerprintWorker();
+  if (!w || !(await w.ready) || fpWorker !== w) throw WORKER_OFF;
+  return new Promise((ok, bad) => {
+    const id = ++fpSeq;
+    fpWaiting.set(id, { ok, bad });
+    w.postMessage({ id, src, kind }, src instanceof ImageBitmap ? [src] : []);
+  });
+}
+// The fingerprint of a photo you just took, also made in the background thread where possible
+// (on the page it held everything up for about a tenth of a second).
+async function photoFeatures(canvas) {
+  if (fingerprintWorker()) {
+    try { return await extractInWorker(await createImageBitmap(canvas), 'query'); } catch { /* made here instead */ }
+  }
+  return extractFeatures(canvas, 'query');
+}
+// A scan, in the background thread (see fingerprint-worker.js). pics: key -> picture signature.
+async function scanInWorker(query, pics, onProgress) {
+  const w = fingerprintWorker();
+  if (!w || !(await w.ready) || fpWorker !== w) throw WORKER_OFF;
+  return new Promise((ok, bad) => {
+    const id = ++fpSeq;
+    fpWaiting.set(id, { ok, bad, progress: onProgress });
+    // As one piece of text: handing over tens of thousands of small pieces took the page ~0.1 s.
+    let list = '';
+    for (const [key, sig] of pics) list += `${key}\t${sig}\n`;
+    w.postMessage({ id, scan: { query, pics: list } });
+  });
+}
+async function extractHere(src) {
+  const url = isBlob(src) ? URL.createObjectURL(src) : src;
+  try { return await extractFeatures(await loadImage(url), 'ref'); } finally { if (url !== src) URL.revokeObjectURL(url); }
+}
+
+// Make (and store) the fingerprint of one picture. Returns it, or null when offline.
+async function makeFeature(item, n, src) {
+  const key = `${item.id}:${n}`, sig = picSig(src);
+  if (isWeb(src) && !navigator.onLine) return null; // try again when online
+  let f = null;
+  try {
+    f = await extractInWorker(src);
+  } catch (err) {
+    try {
+      f = await extractHere(src);
+      // It works here but not in the background thread (three times): stop using that thread.
+      if (err !== WORKER_OFF && ++fpMisses >= 3) stopWorker();
+    } catch { f = null; }
+  }
+  const rec = { key, item: item.id, sig, ...(f || { v: FEATURE_VERSION, n: 0, desc: new Uint8Array(0), pts: new Float32Array(0), q: new Uint8Array(0), failed: Date.now() }) };
   featureMeta.set(key, metaOf(rec));
   await db.putFeature(rec).catch(() => {});
   return rec;
 }
 
-async function buildIndex(onProgress) {
-  const items = live().filter(i => refImages(i).length);
-  const stored = new Map((await db.allFeatures()).map(r => [r.key, r])); // one read for all of them
-  const refs = [];
-  for (let k = 0; k < items.length; k++) {
-    const imgs = refImages(items[k]);
-    for (let n = 0; n < imgs.length; n++) {
-      const key = `${items[k].id}:${n}`;
-      let f = stored.get(key);
-      if (!fresh(f, imgSig(imgs[n]))) f = await makeFeature(items[k], n, imgs[n]);
-      if (f?.n) refs.push({ key: items[k].id, f });
-    }
-    onProgress?.(k + 1, items.length);
+// The pictures on your items, with what each looks like now: key -> picture signature. Given a `todo`
+// list, it also adds the pictures whose fingerprint is missing or out of date ([item, n, picture]).
+// Goes through a few thousand items at a time, so the page carries on in between (with tens of
+// thousands, one go held it up for a tenth of a second, longer on a phone).
+async function currentPictures(todo) {
+  const out = new Map(), list = live();
+  for (let i = 0; i < list.length; i++) {
+    if (i && i % 3000 === 0) await new Promise(r => setTimeout(r));
+    const item = list[i];
+    refImages(item).forEach((src, n) => {
+      const key = `${item.id}:${n}`, sig = picSig(src);
+      out.set(key, sig);
+      if (todo && !fresh(featureMeta.get(key), sig)) todo.push([item, n, src]);
+    });
   }
-  return refs;
+  return out;
+}
+
+// Before a scan: make the fingerprints still missing (`todo`, e.g. pictures added since the last time). Very
+// many can take a long time, so after about 40 seconds the rest is left to the background (and checked next
+// time). Returns how many pictures are still not ready.
+async function prepareFingerprints(todo, onProgress, budget = 40000) {
+  const t0 = performance.now();
+  let made = 0;
+  for (const [item, n, src] of todo) {
+    if (performance.now() - t0 > budget || !matchDlg.open) break;
+    await makeFeature(item, n, src);
+    onProgress?.(++made / todo.length);
+  }
+  return todo.length - made;
 }
 
 // Background work waits until you haven't scrolled, tapped or typed for a moment.
 let lastInput = 0;
 ['scroll', 'wheel', 'touchstart', 'pointerdown', 'keydown'].forEach(t =>
   addEventListener(t, () => { lastInput = performance.now(); }, { passive: true, capture: true }));
-function whenQuiet(ms = 1500) {
+// With idle = false it only waits for the pause, not for the page to have nothing else to do.
+function whenQuiet(ms = 1500, idle = true) {
   return new Promise(resolve => {
     const check = () => {
       const left = lastInput + ms - performance.now();
       if (left > 0) return setTimeout(check, left + 30);
-      if (window.requestIdleCallback) requestIdleCallback(() => resolve(), { timeout: 1000 }); else resolve();
+      if (idle && window.requestIdleCallback) requestIdleCallback(() => resolve(), { timeout: 1000 }); else setTimeout(resolve);
     };
     check();
   });
@@ -229,21 +330,29 @@ async function warmFeatures() {
   warming = true;
   try {
     await loadFeatureMeta();
-    for (const item of live()) {
-      const imgs = refImages(item);
-      for (let n = 0; n < imgs.length; n++) {
-        if (fresh(featureMeta.get(`${item.id}:${n}`), imgSig(imgs[n]))) continue;
-        // Wait for a quiet moment, so scrolling and typing stay smooth.
-        await whenQuiet();
-        if (document.visibilityState !== 'visible' || document.querySelector('dialog[open]')) return;
-        await makeFeature(item, n, imgs[n]);
-      }
+    const todo = [];
+    await currentPictures(todo);
+    for (const [{ id }, n] of todo) {
+      // Made here (no background thread): wait for a quiet moment, so scrolling and typing stay smooth.
+      // In the background thread it hardly touches the page, so it just carries on.
+      await (fpOff ? whenQuiet(1500) : new Promise(r => setTimeout(r)));
+      if (document.visibilityState !== 'visible' || document.querySelector('dialog[open]')) return;
+      // The item as it is now (it may have been changed or deleted meanwhile).
+      const item = state.items[itemAt(id)], src = item && !item.deleted && refImages(item)[n];
+      if (src && !fresh(featureMeta.get(`${id}:${n}`), picSig(src))) await makeFeature(item, n, src);
     }
-    const valid = new Set(live().flatMap(i => refImages(i).map((_, n) => `${i.id}:${n}`)));
-    for (const key of featureMeta.keys()) if (!valid.has(key)) { featureMeta.delete(key); await db.deleteFeature(key); }
+    // Forget the fingerprints of pictures that are gone.
+    const valid = await currentPictures();
+    const gone = [...featureMeta.keys()].filter(key => !valid.has(key));
+    for (let k = 0; k < gone.length; k += 500) {
+      const part = gone.slice(k, k + 500);
+      await db.deleteFeatures(part);
+      part.forEach(key => featureMeta.delete(key));
+    }
   } catch (err) { console.warn('Preparing pictures', err); } finally { warming = false; }
 }
-const scheduleWarm = (ms = 3000) => setTimeout(() => (window.requestIdleCallback || setTimeout)(() => warmFeatures()), ms);
+// (Started in an idle moment, or after 5 seconds at the latest: a busy page may not have one for a long time.)
+const scheduleWarm = (ms = 3000) => setTimeout(() => (window.requestIdleCallback || setTimeout)(() => warmFeatures(), { timeout: 5000 }), ms);
 
 // ---------- rendering ----------
 async function load() {
@@ -252,6 +361,57 @@ async function load() {
   settingsRec = saved || {};
   applyPrefs();
   render();
+  if (!moving && state.items.some(hasTextPicture)) setTimeout(movePicturesToFiles, 1500);
+}
+
+// Where an item is in state.items (worked out once, and again only when the list changed).
+let itemIndex = new Map(), indexedList = null;
+function itemAt(id) {
+  let k = indexedList === state.items ? itemIndex.get(id) : undefined;
+  if (k === undefined || state.items[k]?.id !== id) {
+    itemIndex = new Map(state.items.map((i, n) => [i.id, n]));
+    indexedList = state.items;
+    k = itemIndex.get(id);
+  }
+  return k ?? -1;
+}
+
+// Put saved items in the list shown, without reading the whole collection again.
+function putInList(items) {
+  for (const item of [].concat(items)) {
+    if (!item) continue;
+    const k = itemAt(item.id);
+    if (k >= 0) state.items[k] = normalizeItem(item); else state.items.push(normalizeItem(item));
+  }
+  applyPrefs();
+  render();
+}
+
+// Pictures kept as text by earlier versions are moved into files in the background, a few at a time,
+// and the copies in memory are swapped for the files, which frees that memory.
+const hasTextPicture = i => isDataURL(i.cover) || i.photos.some(isDataURL);
+let moving = false;
+async function movePicturesToFiles() {
+  if (moving) return;
+  moving = true;
+  let after = null, moved = 0;
+  try {
+    for (;;) {
+      await whenQuiet(1000, false);
+      const r = await db.movePicturesToFiles(after);
+      if (!r) return; // this device keeps pictures as text
+      if (r.changed.length) {
+        moved += r.changed.length;
+        for (const item of await Promise.all(r.changed.map(id => db.getItem(id)))) {
+          const k = item ? itemAt(item.id) : -1;
+          if (k >= 0) state.items[k] = normalizeItem(item);
+        }
+      }
+      if (r.next == null) break;
+      after = r.next;
+    }
+    if (moved) render(); // the list lets go of the old copies too
+  } catch (err) { console.warn('Moving pictures into files', err); } finally { moving = false; }
 }
 
 // Work out the names to show; redraw the tabs only when they actually changed.
@@ -391,26 +551,22 @@ function filtered() {
   return rows.sort(by).map(r => r.i);
 }
 
-// A photo kept in the item itself ("data:…") is a long piece of text (100–200 KB). It is never written
-// into the card's HTML, which used to keep 2–3 extra copies of every photo in memory and made every
-// redraw slower. The HTML gets a short mark instead, and the picture is handed to the image directly.
-const picMark = src => `${src.length}:${src.slice(-20)}:${src.slice(src.length >> 1, (src.length >> 1) + 12)}`;
+// A picture kept on the device (a file, or text from older versions) is never written into the card's
+// HTML. The HTML gets a short mark instead (the same for a picture as text and as a file, so moving it
+// into a file doesn't redraw the card), and the image is given a link to the picture directly.
 function thumbHTML(i, cls = 'thumb') {
   const img = imageOf(i);
   if (!img) return `<div class="${cls} placeholder noimg" aria-hidden="true">${esc(FORMAT_ICON[i.format] || catOf(i.category)?.icon || '💿')}</div>`;
-  return img.startsWith('data:')
-    ? `<img class="${cls}" data-local="${esc(picMark(img))}" alt="" loading="lazy" decoding="async">`
-    : `<img class="${cls}" src="${esc(img)}" alt="" loading="lazy" decoding="async">`;
+  return isWeb(img)
+    ? `<img class="${cls}" src="${esc(img)}" alt="" loading="lazy" decoding="async">`
+    : `<img class="${cls}" data-local="${esc(picSig(img))}" alt="" loading="lazy" decoding="async">`;
 }
 // Give the marked images inside `root` their pictures (each sits inside an element with the item's data-id).
 function fillLocalImages(root) {
-  const imgs = root.querySelectorAll('img[data-local]:not([src])');
-  if (!imgs.length) return;
-  const byId = new Map(state.items.map(i => [i.id, i]));
-  imgs.forEach(img => {
-    const item = byId.get(img.closest('[data-id]')?.dataset.id);
-    const src = item && imageOf(item);
-    if (src) img.src = src;
+  root.querySelectorAll('img[data-local]:not([src])').forEach(img => {
+    const k = itemAt(img.closest('[data-id]')?.dataset.id);
+    const item = state.items[k];
+    if (item) img.src = picURL(imageOf(item), item.id);
   });
 }
 
@@ -729,15 +885,17 @@ function renderPhotos() {
   const main = state.photos[0] || state.cover;
   const prev = $('#photoPreview');
   prev.hidden = !main;
-  if (main) prev.src = main; else prev.removeAttribute('src');
+  if (main) prev.src = picURL(main); else prev.removeAttribute('src');
   $('#photoPlaceholder').hidden = !!main;
   $('#coverNote').hidden = !(main && !state.photos.length && state.cover);
   $('#adjustPhotoBtn').hidden = !main;
+  // Photos taken just now are long pieces of text: they are handed to the images, not written into the HTML.
   $('#photoStrip').innerHTML = state.photos.map((p, n) => `
     <div class="ph${n === 0 ? ' main' : ''}" data-n="${n}" role="button" tabindex="0" aria-label="Photo ${n + 1}${n === 0 ? ' (main)' : ', tap to make main'}">
-      <img src="${p}" alt=""><button type="button" class="x" data-remove="${n}" aria-label="Remove photo">×</button>
+      <img alt=""><button type="button" class="x" data-remove="${n}" aria-label="Remove photo">×</button>
     </div>`).join('') +
-    (state.cover && state.photos.length ? `<div class="ph" data-cover="1" title="Cover from the internet"><img src="${esc(state.cover)}" alt=""><button type="button" class="x" data-remove="cover" aria-label="Remove cover">×</button></div>` : '');
+    (state.cover && state.photos.length ? `<div class="ph" data-cover="1" title="Cover from the internet"><img alt=""><button type="button" class="x" data-remove="cover" aria-label="Remove cover">×</button></div>` : '');
+  $('#photoStrip').querySelectorAll('.ph').forEach(ph => { ph.querySelector('img').src = picURL(ph.dataset.cover ? state.cover : state.photos[+ph.dataset.n]); });
 }
 
 function updateCreatorLabel() {
@@ -817,7 +975,7 @@ function openItem(item, prefill = null) {
   renderPhotos();
   // A new item's internet cover is saved as a small picture (shop links can stop working).
   // Existing items are left as they are, so just opening one doesn't change it.
-  if (!item && state.cover?.startsWith('http')) {
+  if (!item && isWeb(state.cover)) {
     const url = state.cover;
     coverToDataURL(url).then(d => { if (d && state.cover === url) { state.cover = d; renderPhotos(); } });
   }
@@ -850,7 +1008,6 @@ async function saveItem(e) {
     status: form.status.value,
     format,
     photos: state.photos.slice(0, MAX_PHOTOS),
-    photo: state.photos[0] || null,
     cover: state.cover,
     notes: form.notes.value.trim(),
     deleted: false,
@@ -866,11 +1023,13 @@ async function saveItem(e) {
   item.barcode = barcode || null;
   if (item.loaned_to && !item.loaned_date) item.loaned_date = today();
   if (!item.loaned_to) item.loaned_date = null;
+  delete item.photo; // an old extra copy of the first photo (sync still sends one)
   await db.putItem(item);
   scheduleWarm(500);
   dlg.close();
   toast(state.editing ? 'Saved' : item.status === 'wishlist' ? `Added “${title}” to your wishlist` : `Added “${title}”`);
-  await load();
+  // Only this item changes in the list (it is read back as stored, with its pictures as files).
+  putInList((await db.getItem(item.id)) || item);
   if (!state.editing) showItem(item);
   scheduleSync();
 }
@@ -899,10 +1058,12 @@ function showItem(item) {
 async function deleteItem() {
   const item = state.editing;
   if (!item || !confirm(`Delete “${item.title}”? This can't be undone.`)) return;
-  await db.putItem({ ...item, deleted: true, photo: null, photos: [], cover: null, updated_at: new Date().toISOString(), dirty: true });
+  const gone = { ...item, deleted: true, photos: [], cover: null, updated_at: new Date().toISOString(), dirty: true };
+  delete gone.photo;
+  await db.putItem(gone);
   dlg.close();
   toast('Deleted');
-  await load();
+  putInList(gone);
   scheduleSync();
 }
 
@@ -931,7 +1092,7 @@ async function adjustMainPhoto() {
   if (!src) return;
   let canvas;
   try {
-    const img = await loadImage(src);
+    const img = await loadImage(picURL(src));
     canvas = document.createElement('canvas');
     canvas.width = img.naturalWidth; canvas.height = img.naturalHeight;
     const ctx = canvas.getContext('2d', { willReadFrequently: true });
@@ -1049,7 +1210,7 @@ function showMatches({ icon, heading, text, list = [], extra = '' }) {
   matchBody.innerHTML = `<div class="match-head"><div class="big">${icon}</div><h3>${heading}</h3>${text ? `<p>${text}</p>` : ''}</div>${list.length ? matchListHTML(list) : ''}${extra}`;
   matchBody.querySelectorAll('img[data-local]').forEach(img => {
     const hit = list.find(m => m.item.id === img.closest('[data-id]')?.dataset.id);
-    if (hit) img.src = imageOf(hit.item);
+    if (hit) img.src = picURL(imageOf(hit.item), hit.item.id);
   });
   if (!matchDlg.open) matchDlg.showModal();
 }
@@ -1077,7 +1238,8 @@ async function checkBarcode(code) {
   const found = navigator.onLine ? await lookupBarcode(code) : null;
   if (!matchDlg.open) return; // closed while looking it up
   const prefill = found ? { ...found, barcode: code } : { barcode: code };
-  const similar = found ? textMatches(`${found.title} ${found.creator}`).filter(m => m.score >= 0.8) : [];
+  const similar = found ? (await textMatches(`${found.title} ${found.creator}`)).filter(m => m.score >= 0.8) : [];
+  if (!matchDlg.open) return;
   if (similar.length) {
     return showMatches({ icon: '🤔', heading: 'You may already have it', text: `This barcode is <b>${esc(found.title)}</b>${found.creator ? ` by ${esc(found.creator)}` : ''}. You have:`, list: similar, extra: addButtons(prefill) });
   }
@@ -1090,23 +1252,41 @@ async function checkBarcode(code) {
 }
 
 async function checkPhoto(canvas) {
-  const photo = canvasToJpeg(canvas, 1200);
   const bar = p => { const el = $('#ocrBar'); if (el) el.style.width = `${Math.round(p * 100)}%`; };
   const progress = '<div class="progress"><div id="ocrBar"></div></div>';
 
   // 1. Compare with the pictures of your items (best for covers, works offline).
-  let visual = [];
+  let visual = [], notReady = 0;
   if (live().some(i => refImages(i).length)) {
     showMatches({ icon: '🔍', heading: 'Comparing with your photos…', text: 'The first time takes longer while your photos are prepared.', extra: progress });
     try {
-      const query = await extractFeatures(canvas, 'query');
-      const refs = await buildIndex((d, t) => bar(0.6 * d / t));
+      const query = await photoFeatures(canvas);
+      await loadFeatureMeta();
+      const todo = [];
+      const pics = await currentPictures(todo);
+      notReady = await prepareFingerprints(todo, p => bar(0.4 * p));
+      if (!matchDlg.open) return;
+      const progress = p => bar(0.4 + 0.6 * p);
+      let found;
+      try {
+        found = await scanInWorker(query, pics, progress);
+      } catch (err) {
+        if (!matchDlg.open) return;
+        if (err !== WORKER_OFF) console.warn('Scan in the background thread', err);
+        found = await findMatches(query, {
+          total: pics.size,
+          each: db.eachQuick,
+          use: rec => !rec.failed && pics.get(rec.key) === rec.sig && featuresUpToDate(rec),
+          full: db.getFeatures,
+        }, progress);
+      }
       const best = new Map();
-      for (const m of await findMatches(query, refs, (d, t) => bar(0.6 + 0.4 * d / t))) best.set(m.key, Math.max(best.get(m.key) || 0, m.score));
-      visual = [...best].map(([id, score]) => ({ item: state.items.find(i => i.id === id), score })).filter(v => v.item && !v.item.deleted);
+      for (const m of found) best.set(m.item, Math.max(best.get(m.item) || 0, m.score));
+      visual = [...best].map(([id, score]) => ({ item: state.items[itemAt(id)], score })).filter(v => v.item && !v.item.deleted);
     } catch (err) { console.warn('Visual matching', err); }
     if (!matchDlg.open) return; // closed meanwhile
   }
+  const later = notReady ? ` (${notReady} of your pictures are still being prepared, so they weren't compared this time.)` : '';
   const strong = visual.filter(v => v.score >= STRONG).sort((a, b) => b.score - a.score);
   if (strong.length) {
     const wish = strong[0].item.status === 'wishlist';
@@ -1126,24 +1306,25 @@ async function checkPhoto(canvas) {
   }
   if (!matchDlg.open) return; // closed while reading
   const merged = new Map();
-  for (const m of textMatches(text)) merged.set(m.item.id, m);
+  for (const m of await textMatches(text)) merged.set(m.item.id, m);
+  if (!matchDlg.open) return;
   for (const v of visual) if (!merged.has(v.item.id)) merged.set(v.item.id, { item: v.item, score: 0.6 });
   const matches = [...merged.values()].sort((a, b) => b.score - a.score);
   const lines = text.split('\n').map(l => l.trim()).filter(l => /[a-z]{3}/i.test(l));
   const guess = lines.sort((a, b) => b.replace(/[^a-z]/gi, '').length - a.replace(/[^a-z]/gi, '').length)[0] || '';
-  const prefill = { title: guess.replace(/[^\p{L}\p{N} '&:!?.,-]/gu, '').trim().slice(0, 80), photos: [photo] };
+  const prefill = { title: guess.replace(/[^\p{L}\p{N} '&:!?.,-]/gu, '').trim().slice(0, 80), photos: [canvasToJpeg(canvas, 1200)] }; // (only made now: it takes a moment)
   const readBox = text.trim() ? `<details class="more"><summary>Text read from the photo</summary><pre class="ocr-text">${esc(text.trim())}</pre></details>` : '';
   if (matches.length && matches[0].score >= 0.8) {
     const wish = matches[0].item.status === 'wishlist';
     return showMatches({ icon: wish ? '⭐' : '✅', heading: wish ? 'Looks like it\'s on your wishlist' : 'Looks like you already have it', list: matches, extra: readBox + '<button type="button" class="btn ghost wide" data-rescan>Scan something else</button>' });
   }
   if (matches.length) {
-    return showMatches({ icon: '🤔', heading: 'Possibly one of these', text: 'Tap one to check it. If none is right, you probably don\'t have it.', list: matches, extra: readBox + addButtons(prefill) });
+    return showMatches({ icon: '🤔', heading: 'Possibly one of these', text: `Tap one to check it. If none is right, you probably don't have it.${later}`, list: matches, extra: readBox + addButtons(prefill) });
   }
   showMatches({
     icon: '🆕',
     heading: 'No match in your collection',
-    text: 'Nothing you own looks like this cover. For the most reliable check, scan the barcode, or photograph the front cover so it fills the screen.',
+    text: `Nothing you own looks like this cover.${later} For the most reliable check, scan the barcode, or photograph the front cover so it fills the screen.`,
     extra: readBox + addButtons(prefill),
   });
 }
@@ -1162,7 +1343,16 @@ function setBadge(status, detail) {
 
 sync.onStatus(async (status, detail) => {
   setBadge(status, detail);
-  if (status === 'synced') { await load(); scheduleWarm(); }
+  if (status === 'synced') {
+    if (detail?.changed) { await load(); scheduleWarm(); }
+    else {
+      // Nothing came down from the cloud: only the items just sent up change (they are no longer waiting).
+      for (const p of detail?.pushed || []) {
+        const item = state.items[itemAt(p.id)];
+        if (item && item.updated_at === p.updated_at) item.dirty = false;
+      }
+    }
+  }
   if (settings.open) refreshSettings();
 });
 
@@ -1262,7 +1452,7 @@ async function fillGenres() {
       if (cur && !cur.deleted && !cur.genre) updates.push({ ...cur, genre, updated_at: now, dirty: true });
     }
     await db.putItems(updates);
-    await load();
+    putInList(updates);
     toast(updates.length ? `Added a genre to ${updates.length} of ${films.length}. Tap an item to change its genre.`
       : run.stopped ? 'Stopped' : 'No genres were found. Please try again later.', 5000);
     if (updates.length) scheduleSync();
@@ -1388,13 +1578,6 @@ function showPicEnd() {
     <button type="button" class="btn wide" data-pic="close">Done</button>`;
 }
 
-// Put a saved item in the list shown, without reading the whole collection again.
-function putInList(item) {
-  const k = state.items.findIndex(i => i.id === item.id);
-  if (k >= 0) state.items[k] = normalizeItem(item); else state.items.push(normalizeItem(item));
-  render();
-}
-
 async function pickPicture(n, tile) {
   const run = picRun, item = run?.list[run.at], r = run?.choices[n];
   if (!r || run.busy) return;
@@ -1410,7 +1593,7 @@ async function pickPicture(n, tile) {
       const cover = (await coverToDataURL(r.cover)) || r.cover;
       const saved = { ...before, cover, updated_at: new Date().toISOString(), dirty: true };
       await db.putItem(saved);
-      putInList(saved);
+      putInList((await db.getItem(item.id)) || saved);
       run.picked.add(item.id);
       run.last = { before, at: run.at };
       scheduleSync();
@@ -1497,11 +1680,48 @@ async function saveFile(blob, name, title) {
   setTimeout(() => URL.revokeObjectURL(a.href), 5000);
 }
 
+// A backup bigger than this is made as several files (…-part1.json, …-part2.json), each made and saved
+// before the next: one file of gigabytes (tens of thousands of photos) comes out broken on many devices.
+// Import backup takes all the parts at once.
+const BACKUP_PART = 400e6;
+
 async function exportBackup() {
-  const items = (await db.allItems()).filter(i => !i.deleted).map(({ dirty, ...rest }) => rest);
   const { dirty, ...settings } = settingsRec; // your profile and names come along too
-  const blob = new Blob([JSON.stringify({ app: 'media-shelf', version: 2, exported_at: new Date().toISOString(), items, settings }, null, 1)], { type: 'application/json' });
-  await saveFile(blob, `media-shelf-backup-${today()}.json`, 'Media Shelf backup');
+  const head = JSON.stringify({ app: 'media-shelf', version: 2, exported_at: new Date().toISOString(), settings });
+  const all = (await db.allItems()).filter(i => !i.deleted);
+  const busy = all.length > 2000;
+  if (busy) toast('Making the backup…', 600000);
+  // The file is put together a few items at a time, with their pictures as text, so even a very big
+  // collection never needs all its pictures in memory at once.
+  let chunks, size, first, part = 0;
+  const begin = () => { chunks = [`${head.slice(0, -1)},"items":[\n`]; size = 0; first = true; };
+  const save = async last => {
+    chunks.push('\n]}');
+    const file = new Blob(chunks, { type: 'application/json' });
+    chunks = null;
+    part++;
+    if (busy) $('#toast').hidden = true;
+    await saveFile(file, `media-shelf-backup-${today()}${last && part === 1 ? '' : `-part${part}`}.json`, 'Media Shelf backup');
+    if (!last) toast(`Part ${part} of the backup is saved. Making part ${part + 1}…`, 600000);
+  };
+  begin();
+  for (let k = 0; k < all.length; k += 25) {
+    // 25 at a time: reading the pictures one by one took most of the time.
+    let parts = [];
+    for (const { dirty: _, ...rest } of await Promise.all(all.slice(k, k + 25).map(itemAsText))) {
+      const text = JSON.stringify(rest);
+      if (!first && size + text.length > BACKUP_PART) {
+        chunks.push(new Blob(parts)); parts = [];
+        await save(false);
+        begin();
+      }
+      parts.push((first ? '' : ',\n') + text);
+      first = false;
+      size += text.length;
+    }
+    chunks.push(new Blob(parts)); // a few megabytes at a time: more at once held up the page
+  }
+  await save(true);
 }
 
 async function exportCSV() {
@@ -1525,31 +1745,120 @@ async function exportCSV() {
   await saveFile(new Blob(['﻿' + csv], { type: 'text/csv' }), `media-shelf-${today()}.csv`, 'Media Shelf spreadsheet');
 }
 
-async function importBackup(e) {
-  const file = e.target.files?.[0];
-  e.target.value = '';
-  if (!file) return;
-  try {
-    const data = JSON.parse(await file.text());
-    const incoming = Array.isArray(data) ? data : data.items;
-    if (!Array.isArray(incoming)) throw new Error('This is not a Media Shelf backup file.');
-    let added = 0, removed = 0;
-    const updates = [];
-    const existing = new Map((await db.allItems()).map(i => [i.id, i])); // one read, instead of one per item
-    const stamp = new Date().toISOString();
-    for (const it of incoming) {
-      if (!it?.id || !it.title) continue;
-      const local = existing.get(it.id);
-      if (!local || new Date(it.updated_at) > new Date(local.updated_at)) {
-        updates.push(normalizeItem({ ...it, updated_at: it.updated_at || stamp, deleted: !!it.deleted, dirty: true }));
-        if (!it.deleted) added++;
-        else if (local && !local.deleted) removed++;
+/**
+ * Reads a backup file a piece at a time and hands over its items a group at a time (onItems), so even a
+ * backup of gigabytes (tens of thousands of photos) can be read back: as one piece of text it needs more
+ * memory than a phone has, and browsers can't hold that much text in one piece at all. Works for every
+ * backup this app has made (items before or after the settings, spread over lines or not, or a plain
+ * list). Returns the rest of the file with the list of items left empty ({ app, settings, … } or []).
+ */
+async function readBackup(file, onItems, groupSize = 25) {
+  const reader = file.stream().pipeThrough(new TextDecoderStream()).getReader();
+  const unreadable = () => new Error('That file could not be read.');
+  let buf = '', i = 0;   // the text still needed, and where we are in it
+  let depth = 0;         // how many { and [ are open here
+  let list = 0;          // inside the list of items: the depth there (0 = not inside)
+  let found = false, name = '';
+  let start = -1;        // where the item being read began (-1 = not in an item)
+  let rest = '', restFrom = 0; // the file without its items: what's kept, and from where in buf to keep more
+  let group = [], lastPause = performance.now();
+  // A moment for the page every so often (a file already in memory is otherwise read in one go).
+  const pause = async () => {
+    if (performance.now() - lastPause < 30) return;
+    await (globalThis.scheduler?.yield ? scheduler.yield() : new Promise(r => setTimeout(r)));
+    lastPause = performance.now();
+  };
+  const hand = async () => { await pause(); await onItems(group); group = []; lastPause = performance.now(); };
+  const more = async () => {
+    await pause();
+    const { value, done } = await reader.read();
+    if (done) return false;
+    const keep = Math.min(i, start >= 0 ? start : i, restFrom >= 0 ? restFrom : i);
+    buf = buf.slice(keep) + value;
+    i -= keep;
+    if (start >= 0) start -= keep;
+    if (restFrom >= 0) restFrom -= keep;
+    return true;
+  };
+  const escaped = j => { let n = 0; while (buf.charCodeAt(j - 1 - n) === 92) n++; return n % 2 === 1; };
+  for (;;) {
+    if (i >= buf.length) { if (await more()) continue; break; }
+    const ch = buf.charCodeAt(i);
+    if (ch === 34) { // a piece of text in quotes: jump to its end (pictures as text are long)
+      let j = buf.indexOf('"', i + 1);
+      while (j > 0 && escaped(j)) j = buf.indexOf('"', j + 1);
+      if (j < 0) { if (await more()) continue; throw unreadable(); }
+      if (depth === 1 && start < 0) name = buf.slice(i + 1, Math.min(j, i + 40)); // a name at the top level
+      i = j + 1;
+      continue;
+    }
+    if (list && depth === list && start < 0) { // between two items
+      if (ch === 123) { start = i; depth++; } // {
+      else if (ch === 93) { depth--; list = 0; restFrom = i; } // ] the end of the list
+      else if (ch !== 44 && ch > 32) throw unreadable(); // only commas and spaces may be in between
+      i++;
+      continue;
+    }
+    if (ch === 123 || ch === 91) { // { [
+      depth++;
+      if (ch === 91 && start < 0 && !found && (depth === 1 || (depth === 2 && name === 'items'))) {
+        list = depth; found = true;
+        rest += buf.slice(restFrom, i + 1); restFrom = -1;
+      }
+    } else if (ch === 125 || ch === 93) { // } ]
+      depth--;
+      if (start >= 0 && depth === list) {
+        group.push(JSON.parse(buf.slice(start, i + 1)));
+        start = -1;
+        if (group.length >= groupSize) await hand();
       }
     }
-    await db.putItems(updates);
+    i++;
+  }
+  if (!found) throw new Error('This is not a Media Shelf backup file.');
+  if (depth || start >= 0) throw unreadable(); // the file ends too soon
+  if (group.length) await hand();
+  if (restFrom >= 0) rest += buf.slice(restFrom);
+  return JSON.parse(rest);
+}
+
+// One backup file, or all the parts of a big one (chosen together).
+async function importBackup(e) {
+  const files = [...(e.target.files || [])];
+  e.target.value = '';
+  if (!files.length) return;
+  let added = 0, removed = 0, read = 0;
+  try {
+    // What's here now (only the dates are needed, so the pictures aren't kept around).
+    const existing = new Map((await db.allItems()).map(i => [i.id, { updated_at: i.updated_at, deleted: i.deleted }]));
+    const stamp = new Date().toISOString();
+    const big = files.length > 1 || files[0].size > 20e6;
+    if (big) toast('Reading the backup…', 600000);
+    let s = null; // the newest settings in the files
+    for (const file of files) {
+      // Items are saved a group at a time as the file is read.
+      const data = await readBackup(file, async incoming => {
+        const updates = [];
+        for (const it of incoming) {
+          if (!it?.id || !it.title) continue;
+          const local = existing.get(it.id);
+          if (!local || new Date(it.updated_at) > new Date(local.updated_at)) {
+            const item = normalizeItem({ ...it, updated_at: it.updated_at || stamp, deleted: !!it.deleted, dirty: true });
+            updates.push(item);
+            existing.set(item.id, { updated_at: item.updated_at, deleted: item.deleted });
+            if (!it.deleted) added++;
+            else if (local && !local.deleted) removed++;
+          }
+        }
+        await db.putItems(updates);
+        read += incoming.length;
+        if (big) toast(`Reading the backup… ${read.toLocaleString()} items`, 600000);
+      });
+      const fs = !Array.isArray(data) && data.settings;
+      if (fs && typeof fs === 'object' && fs.updated_at && !(s && new Date(s.updated_at) >= new Date(fs.updated_at))) s = fs;
+    }
     // Settings from the file are used if they are newer than the ones here.
-    const s = !Array.isArray(data) && data.settings;
-    if (s && typeof s === 'object' && s.updated_at && !(settingsRec.updated_at && new Date(settingsRec.updated_at) >= new Date(s.updated_at))) {
+    if (s && !(settingsRec.updated_at && new Date(settingsRec.updated_at) >= new Date(s.updated_at))) {
       await db.setMeta('settings', { ...s, dirty: true });
     }
     await load();
@@ -1559,7 +1868,12 @@ async function importBackup(e) {
       : 'Nothing new: everything in that backup is already here.');
     scheduleSync(100);
   } catch (err) {
-    toast(err.message.includes('JSON') ? 'That file could not be read.' : err.message);
+    const msg = err.message.includes('JSON') ? 'That file could not be read.' : err.message;
+    // Items read before the problem are already saved.
+    if (!added && !removed) return toast(msg);
+    await load().catch(() => {});
+    toast(`${msg} The ${(added + removed).toLocaleString()} items before the problem were imported.`, 6000);
+    scheduleSync(100);
   }
 }
 
@@ -1759,7 +2073,9 @@ function wire() {
 
   window.addEventListener('online', () => scheduleSync(500));
   window.addEventListener('offline', () => setBadge('offline'));
-  document.addEventListener('visibilitychange', () => { if (document.visibilityState === 'visible') scheduleSync(300); });
+  document.addEventListener('visibilitychange', () => { if (document.visibilityState === 'visible') { scheduleSync(300); scheduleWarm(); } });
+  // Preparing pictures pauses while the app is hidden or a window is open; it carries on afterwards.
+  document.addEventListener('close', e => { if (e.target.tagName === 'DIALOG') scheduleWarm(); }, true);
   setInterval(() => { if (document.visibilityState === 'visible') scheduleSync(0); }, 5 * 60 * 1000);
 }
 

@@ -2,10 +2,12 @@
 // already saved on your items. Uses ORB feature matching (jsfeat library), so it copes with
 // tilt, glare, different sizes and backgrounds, and runs fully on the device (works offline).
 
+// The same code also runs in a background thread (fingerprint-worker.js), where there is no page:
+// it uses `globalThis` instead of `window`, and an off-screen canvas.
 let jsfeatReady;
 function loadJsfeat() {
   if (!jsfeatReady) jsfeatReady = new Promise((ok, bad) => {
-    if (window.jsfeat) return ok();
+    if (globalThis.jsfeat) return ok();
     const s = document.createElement('script');
     s.src = 'jsfeat.min.js'; s.onload = ok; s.onerror = () => { jsfeatReady = null; bad(new Error('Could not load jsfeat')); };
     document.head.appendChild(s);
@@ -13,10 +15,12 @@ function loadJsfeat() {
   return jsfeatReady;
 }
 
-export const FEATURE_VERSION = 1;
+// v2 adds the quick part (q) to each fingerprint.
+export const FEATURE_VERSION = 2;
 const MAX_SIDE = 640;          // images are reduced to this size before analysis
 const LEVELS = [1, 0.75, 0.55, 0.4]; // several sizes, so a cover can be matched near or far away
 const PER_LEVEL = { query: 260, ref: 150 }; // strongest corners kept per size
+const QUICK_PER_LEVEL = 16;    // the strongest of those, kept apart to find the likely covers quickly
 
 // Orientation of a corner (intensity centroid), needed so matching works when the photo is rotated.
 const U_MAX = (() => { const r = 15, u = new Int32Array(r + 1); const vmax = Math.floor(r * Math.SQRT1_2 + 1), vmin = Math.ceil(r * Math.SQRT1_2);
@@ -38,11 +42,12 @@ function icAngle(img, px, py) {
 }
 
 function grayFrom(source) {
-  const J = window.jsfeat;
+  const J = globalThis.jsfeat;
   const w0 = source.naturalWidth || source.videoWidth || source.width, h0 = source.naturalHeight || source.videoHeight || source.height;
   const s = Math.min(1, MAX_SIDE / Math.max(w0, h0));
-  const c = document.createElement('canvas');
-  c.width = Math.max(32, Math.round(w0 * s)); c.height = Math.max(32, Math.round(h0 * s));
+  const w = Math.max(32, Math.round(w0 * s)), h = Math.max(32, Math.round(h0 * s));
+  const c = typeof document === 'undefined' ? new OffscreenCanvas(w, h) : document.createElement('canvas');
+  c.width = w; c.height = h;
   const ctx = c.getContext('2d', { willReadFrequently: true });
   ctx.drawImage(source, 0, 0, c.width, c.height);
   const img = new J.matrix_t(c.width, c.height, J.U8_t | J.C1_t);
@@ -60,13 +65,17 @@ function cornerPool(J, w, h) {
   return pool;
 }
 
-/** Extract features from an image/canvas. Returns { v, n, desc: Uint8Array, pts: Float32Array } */
+/**
+ * Extract features from an image/canvas/bitmap.
+ * Returns { v, n, desc: Uint8Array, pts: Float32Array, q: Uint8Array } (q: the quick part, a copy of
+ * the strongest descriptions of each size).
+ */
 export async function extractFeatures(source, kind = 'ref') {
   const perLevel = PER_LEVEL[kind] || PER_LEVEL.ref;
   await loadJsfeat();
-  const J = window.jsfeat;
+  const J = globalThis.jsfeat;
   const base = grayFrom(source);
-  const descAll = [], ptsAll = [];
+  const descAll = [], ptsAll = [], quick = [];
   for (const f of LEVELS) {
     const w = Math.round(base.cols * f), h = Math.round(base.rows * f);
     if (w < 64 || h < 64) continue;
@@ -84,17 +93,17 @@ export async function extractFeatures(source, kind = 'ref') {
     const desc = new J.matrix_t(32, count, J.U8_t | J.C1_t);
     J.orb.describe(blur, found, count, desc);
     descAll.push(desc.data.slice(0, count * 32));
+    quick.push(desc.data.slice(0, Math.min(count, QUICK_PER_LEVEL) * 32));
     for (const k of found) ptsAll.push(k.x / f, k.y / f);
   }
   const n = ptsAll.length / 2;
-  const desc = new Uint8Array(n * 32); let o = 0;
-  for (const d of descAll) { desc.set(d, o); o += d.length; }
-  return { v: FEATURE_VERSION, n, desc, pts: new Float32Array(ptsAll) };
+  const join = parts => { const out = new Uint8Array(parts.reduce((s, d) => s + d.length, 0)); let o = 0; for (const d of parts) { out.set(d, o); o += d.length; } return out; };
+  return { v: FEATURE_VERSION, n, desc: join(descAll), pts: new Float32Array(ptsAll), q: join(quick) };
 }
 export const featuresUpToDate = f => f && f.v === FEATURE_VERSION;
 
 let kernel;
-const homographyKernel = () => (kernel ||= new window.jsfeat.motion_model.homography2d());
+const homographyKernel = () => (kernel ||= new globalThis.jsfeat.motion_model.homography2d());
 
 // Each corner's description is 32 bytes; they are compared 4 bytes at a time (8 numbers),
 // counting the bits that differ. Same answers as byte by byte, several times faster.
@@ -150,7 +159,7 @@ function pairs(query, ref) {
 
 // How many of those pairs agree on one consistent placement of the cover (the rest are chance look-alikes).
 function consistent({ from, to }) {
-  const J = window.jsfeat;
+  const J = globalThis.jsfeat;
   const count = from.length;
   if (count < 8) return 0;
   const model = new J.matrix_t(3, 3, J.F32_t | J.C1_t);
@@ -181,32 +190,156 @@ function quickScore(qd, idx, ref) {
 
 export const STRONG = 25;   // matching points needed to say "this is it"
 export const POSSIBLE = 14; // matching points for "possibly"
+// With more pictures than QUICK_FROM, a quick look at every one picks the CANDIDATES likeliest, and only
+// those are looked at properly. With fewer, all of them are (the same as before there was a quick look).
+const QUICK_FROM = 600;
+const CANDIDATES = 200;
+
+// The quick look. Each point's description (256 bits) is cut into 16 pieces of 16 bits. The same spot of
+// a cover, seen in two pictures, nearly always has at least one piece that is alike or differs in just
+// one bit, and unrelated spots rarely do. So the photo's points are listed once by each piece (and each
+// one-bit change of it), and each stored point is only compared with the few photo points found there.
+// The photo points listed under a piece value ("slot") are side by side in `points`, from start[slot] to
+// start[slot + 1] (kept like this, the quick look takes about half the time of separate little lists).
+function pieceIndex(query) {
+  const n = query.n, d = query.desc;
+  const start = new Int32Array((16 << 16) + 1), points = new Int32Array(n * 16 * 17);
+  const eachSlot = fn => {
+    for (let i = 0; i < n; i++) {
+      for (let c = 0; c < 16; c++) {
+        const o = i * 32 + c * 2, v = d[o] | (d[o + 1] << 8);
+        fn(i, (c << 16) | v);
+        for (let b = 0; b < 16; b++) fn(i, (c << 16) | (v ^ (1 << b)));
+      }
+    }
+  };
+  eachSlot((i, slot) => { start[slot + 1]++; }); // count, then turn the counts into places
+  for (let s = 1; s < start.length; s++) start[s] += start[s - 1];
+  const fill = start.slice(0, -1);
+  eachSlot((i, slot) => { points[fill[slot]++] = i; });
+  return { start, points, qw: words(query.desc), seen: new Int32Array(n).fill(-1), stamp: 0 };
+}
+
+// Number of bits set in a 32-bit number.
+const bits = v => {
+  v -= (v >>> 1) & 0x55555555;
+  v = (v & 0x33333333) + ((v >>> 2) & 0x33333333);
+  return Math.imul((v + (v >>> 4)) & 0x0F0F0F0F, 0x01010101) >>> 24;
+};
+
+// How many of a picture's strongest points (its quick part, q) have a clear partner in the photo: a
+// close one, clearly closer than the next closest (covers share look-alike details such as lettering,
+// so "has a close partner" alone says little; tested on real covers).
+function quickLook(ix, q) {
+  const rn = q.length >> 5;
+  if (!rn) return 0;
+  const rw = q.byteOffset % 4 ? new Uint32Array(q.slice().buffer) : new Uint32Array(q.buffer, q.byteOffset, q.length >> 2);
+  const { start, points, qw, seen } = ix;
+  let good = 0;
+  for (let j = 0, ro = 0; j < rn; j++, ro += 8) {
+    const stamp = ++ix.stamp;
+    let best = FAR, second = FAR;
+    const r0 = rw[ro], r1 = rw[ro + 1], r2 = rw[ro + 2], r3 = rw[ro + 3], r4 = rw[ro + 4], r5 = rw[ro + 5], r6 = rw[ro + 6], r7 = rw[ro + 7];
+    for (let c = 0; c < 16; c++) {
+      const o = j * 32 + c * 2, slot = (c << 16) | q[o] | (q[o + 1] << 8);
+      for (let e = start[slot], end = start[slot + 1]; e < end; e++) {
+        const i = points[e];
+        if (seen[i] === stamp) continue;
+        seen[i] = stamp;
+        // Bits that differ, 64 at a time, stopping once it can't be one of the two closest.
+        const qo = i * 8;
+        let dist = bits(qw[qo] ^ r0) + bits(qw[qo + 1] ^ r1);
+        if (dist < second) dist += bits(qw[qo + 2] ^ r2) + bits(qw[qo + 3] ^ r3);
+        if (dist < second) dist += bits(qw[qo + 4] ^ r4) + bits(qw[qo + 5] ^ r5);
+        if (dist < second) dist += bits(qw[qo + 6] ^ r6) + bits(qw[qo + 7] ^ r7);
+        if (dist < best) { second = best; best = dist; } else if (dist < second) second = dist;
+      }
+    }
+    if (best < 60 && best < 0.75 * second) good++;
+  }
+  return good;
+}
+
+// On the page, a long comparison stops for a moment every 15 ms, so the page (and its progress bar) never
+// freezes. In the background thread it needn't stop: it only says how far it is, now and then.
+const onPage = typeof document !== 'undefined';
+function slicer(report, ms = onPage ? 15 : 100) {
+  let t = performance.now();
+  return done => {
+    if (performance.now() - t < ms) return null;
+    report?.(done);
+    t = performance.now();
+    if (!onPage) return null;
+    const pause = globalThis.scheduler?.yield ? globalThis.scheduler.yield() : new Promise(r => setTimeout(r));
+    return pause.then(() => { t = performance.now(); });
+  };
+}
 
 /**
- * Compare a photo with many stored references. refs: [{ key, f }]. Returns [{ key, score }] best first.
- * onProgress(done, total) is called during the quick pass.
+ * Compare a photo with the fingerprints of your pictures, without ever holding them all in memory.
+ * src.total: about how many there are; src.each(fn): calls fn with the quick records, a few hundred
+ * at a time; src.use(rec): whether a quick record belongs to a picture still on an item;
+ * src.full(keys): the full fingerprints for those keys (a Map).
+ * Returns [{ key, item, score }] best first. onProgress(share done, 0 to 1).
  */
-export async function findMatches(query, refs, onProgress) {
+export async function findMatches(query, src, onProgress) {
   await loadJsfeat();
   // ~120 of the photo's points are enough to pick the likely covers (tested: same results as 180, half the time).
   const sample = []; const step = Math.max(1, Math.floor(query.n / 120));
   for (let i = 0; i < query.n; i += step) sample.push(i);
-  const quick = [];
-  for (let r = 0; r < refs.length; r++) {
-    quick.push({ r, q: quickScore(query.desc, sample, refs[r].f) });
-    if (r % 20 === 19) { onProgress?.(r + 1, refs.length); await new Promise(res => setTimeout(res)); }
+  const tick = slicer(onProgress);
+  const big = src.total > QUICK_FROM;
+  const share = big ? 0.6 : 0.05;
+  const ix = big && pieceIndex(query);
+
+  // 1. The quick look, using only the strongest points of each picture.
+  const cands = [];
+  let seen = 0;
+  await src.each(async recs => {
+    for (const rec of recs) {
+      seen++;
+      if (!src.use(rec)) continue;
+      cands.push({ key: rec.key, item: rec.item, a: big && rec.q ? quickLook(ix, rec.q) : 0 });
+      const p = tick(share * Math.min(1, seen / (src.total || 1)));
+      if (p) await p;
+    }
+  });
+  if (big) cands.sort((x, y) => y.a - x.a);
+  const pick = big ? cands.slice(0, CANDIDATES) : cands;
+
+  // 2. The likeliest ones with all their points, read a hundred at a time; the best 8 are kept.
+  const top = [];
+  for (let i = 0; i < pick.length; i += 100) {
+    const part = pick.slice(i, i + 100);
+    const full = await src.full(part.map(c => c.key));
+    for (let k = 0; k < part.length; k++) {
+      const f = full.get(part[k].key);
+      if (f?.n) {
+        const q = quickScore(query.desc, sample, f);
+        if (q >= 3 && (top.length < 8 || q > top[top.length - 1].q)) {
+          top.push({ ...part[k], q, f });
+          top.sort((x, y) => y.q - x.q);
+          if (top.length > 8) top.pop();
+        }
+      }
+      const p = tick(share + (1 - share) * (i + k + 1) / pick.length);
+      if (p) await p;
+    }
   }
-  quick.sort((a, b) => b.q - a.q);
-  const shortlist = quick.slice(0, 8).filter(x => x.q >= 3);
-  // The final check involves some randomness, so a borderline result is checked again
+
+  // 3. The final check involves some randomness, so a borderline result is checked again
   // (the look-alike pairs are found once; only the placement check is repeated).
-  const confirmed = r => {
-    if (!query.n || !refs[r].f.n) return 0;
-    const p = pairs(query, refs[r].f);
+  const confirmed = f => {
+    if (!query.n || !f.n) return 0;
+    const p = pairs(query, f);
     let best = 0;
     for (let t = 0; t < 3 && best < STRONG; t++) best = Math.max(best, consistent(p));
     return best;
   };
-  return shortlist.map(({ r }) => ({ key: refs[r].key, score: confirmed(r) }))
-    .filter(x => x.score >= POSSIBLE).sort((a, b) => b.score - a.score);
+  const out = [];
+  for (const t of top) {
+    out.push({ key: t.key, item: t.item, score: confirmed(t.f) });
+    if (onPage) await new Promise(r => setTimeout(r)); // a moment for the page between these heavier checks
+  }
+  return out.filter(x => x.score >= POSSIBLE).sort((a, b) => b.score - a.score);
 }

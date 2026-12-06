@@ -368,10 +368,10 @@
 
       <section class="card">
         <h3>Backup &amp; export</h3>
-        <p class="muted">A backup file holds everything, photos included, and can be restored on any device. The spreadsheet opens in Excel, Numbers or Google Sheets.</p>
+        <p class="muted">A backup file holds everything, photos included, and can be restored on any device. A very big collection is saved as several files: choose them all together when importing. The spreadsheet opens in Excel, Numbers or Google Sheets.</p>
         <div class="row">
           <button type="button" class="btn" id="exportBtn">Export backup</button>
-          <label class="btn ghost"><input type="file" id="importFile" accept="application/json,.json" hidden>Import backup</label>
+          <label class="btn ghost"><input type="file" id="importFile" accept="application/json,.json" multiple hidden>Import backup</label>
         </div>
         <button type="button" class="btn ghost wide" id="csvBtn">Export spreadsheet (Excel)</button>
       </section>

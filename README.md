@@ -20,6 +20,7 @@ A free app for cataloguing your physical media (DVD, Blu-ray, 4K UHD, VHS, Laser
 - **Version 2.7:** **genres** for Film & TV too, a **genre menu** next to the format menu, and **Genre A–Z** sorting (with a heading per genre). Settings → **Fill in genres** looks up a genre on Wikipedia for every film and series that has none.
 - **Version 2.8:** made for **big collections**: the list shows the first cards straight away and adds more as you scroll, so opening, scrolling, searching and sorting stay quick even with tens of thousands of items.
 - **Version 2.9:** Settings → **Missing pictures** goes through the items that have no picture, one at a time, and shows the covers found online: tap the right one, or skip. Nothing is saved without your tap.
+- **Version 2.10:** made for **big collections of pictures**: pictures are kept on the device as image files and only read when shown, so tens of thousands of photos and covers don't fill the memory. Covers are prepared for "Do I already have it?" in the background without slowing the app, and a scan compares in two steps, so it stays quick with tens of thousands of pictures. A very big backup is saved as several files (part 1, part 2, …); choose them all together under **Import backup**. Any backup is read a piece at a time, so even gigabytes of photos can be restored.
 - Costs nothing. It uses GitHub Pages (free hosting) and Supabase's free plan (sync), with no card, no trial and no subscription.
 
 ## Files
@@ -27,14 +28,14 @@ A free app for cataloguing your physical media (DVD, Blu-ray, 4K UHD, VHS, Laser
 | File | What it does |
 |---|---|
 | `index.html`, `styles.css`, `app.js` | The app |
-| `db.js` | On-device storage |
+| `db.js`, `pics.js` | On-device storage (pictures are kept as image files) |
 | `sync.js` | Sync with Supabase |
 | `config.js` | Your Supabase details (fill in once) |
 | `sw.js`, `manifest.webmanifest`, `icon*.png`, `icon.svg`, `apple-touch-icon.png` | Make it installable and usable offline |
 | `supabase-setup.sql` | Creates the sync database table (run once) |
 | `update-v2.sql` | One-time database update for version 2 |
 | `lookup.js`, `scanner.js`, `zxing.min.js` | Online look-ups and the barcode reader |
-| `match.js`, `jsfeat.min.js` | Recognises covers from photos (works offline) |
+| `match.js`, `fingerprint-worker.js`, `jsfeat.min.js` | Recognises covers from photos (works offline, prepared in the background) |
 | `editor.js` | Crop, rotate and brighten a photo before saving |
 | `prefs.js`, `customize.js` | Your names for the tabs, categories and choices |
 | `tesseract*`, `worker.min.js`, `eng.traineddata.gz` | Reads text on covers (works offline after first use) |
