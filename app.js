@@ -7,7 +7,7 @@ import { extractFeatures, featuresUpToDate, findMatches, STRONG, FEATURE_VERSION
 import { resolvePrefs, LABEL_FIELDS, VIEW_NAMES } from './prefs.js';
 import { openCustomize } from './customize.js';
 
-const APP_VERSION = '2.7.1';
+const APP_VERSION = '2.8.0';
 // Film & TV labels (Type, Style, Audience) plus the box set. Each is optional; tap a selected choice again to clear it.
 // Their names and choices can be changed in Settings → Names & categories (see prefs.js).
 const FILM_FIELDS = [...LABEL_FIELDS, 'collection'];
@@ -49,21 +49,22 @@ const norm = s => String(s ?? '').toLowerCase().normalize('NFD').replace(/[̀-ͯ
 const sortKey = s => norm(s).replace(/[^a-z0-9 ]+/g, ' ').replace(/\s+/g, ' ').trim().replace(/^(the|a|an) /, '');
 // Strict A–Z for display: "The …" files under T, and numbers sort naturally (Book 2 before Book 10).
 const orderKey = s => norm(s).replace(/[^a-z0-9 ]+/g, ' ').replace(/\s+/g, ' ').trim();
-// One shared comparer, and each title's sort text worked out once (not again at every comparison):
-// sorting the list became about 20 times faster.
 const collator = new Intl.Collator(undefined, { numeric: true });
 const cmp = (a, b) => collator.compare(a || '', b || '');
+// Each title's sort text is worked out once, not again at every comparison. Numbers in it are
+// padded ("book 000000000002") so a plain, very quick comparison still puts Book 2 before Book 10.
 const orderKeys = new Map();
 const orderKeyOf = s => {
   s = s ?? '';
   let k = orderKeys.get(s);
   if (k === undefined) {
-    if (orderKeys.size > 20000) orderKeys.clear();
-    orderKeys.set(s, k = orderKey(s));
+    if (orderKeys.size > 100000) orderKeys.clear();
+    orderKeys.set(s, k = orderKey(s).replace(/\d+/g, d => d.padStart(12, '0')));
   }
   return k;
 };
-const byKey = (a, b) => collator.compare(orderKeyOf(a), orderKeyOf(b));
+const plain = (a, b) => (a < b ? -1 : a > b ? 1 : 0);
+const byKey = (a, b) => plain(orderKeyOf(a), orderKeyOf(b));
 const today = () => new Date().toISOString().slice(0, 10);
 const live = () => state.items.filter(i => !i.deleted);
 const owned = i => i.status !== 'wishlist';
@@ -356,28 +357,38 @@ function matchesQuery(i, q) {
 function filtered() {
   const key = searchKey(state.query);
   const q = key && { words: key.split(' '), compact: key.replace(/ /g, '') };
+  const chosen = Object.entries(state.labels).filter(([, v]) => v);
   const list = live().filter(i => inView(i) &&
     (state.category === 'All' || i.category === state.category) &&
     (!state.format || i.format === state.format) &&
-    Object.entries(state.labels).every(([f, v]) => !v || i[f] === v) &&
+    chosen.every(([f, v]) => i[f] === v) &&
     (!state.inSet || !!i.collection) &&
     (!state.genre || i.genre === state.genre) &&
     (!q || matchesQuery(i, q)));
-  const byTitle = (a, b) => byKey(a.title, b.title);
-  // Box sets & collections view: each set together (A–Z), its films in release order.
-  if (state.inSet) return list.sort((a, b) => byKey(a.collection, b.collection) ||
-    (a.year || 9999) - (b.year || 9999) || byTitle(a, b));
-  const by = {
-    title: byTitle,
-    recent: (a, b) => (a.created_at || '') < (b.created_at || '') ? 1 : (a.created_at || '') > (b.created_at || '') ? -1 : 0,
+  // Each item's sort text is looked up once (t: title, k: the field sorted by), then the list is sorted on it.
+  const rows = list.map(i => ({ i, t: orderKeyOf(i.title), k: '' }));
+  const sortOn = f => rows.forEach(r => { r.k = orderKeyOf(r.i[f]); });
+  const byTitle = (a, b) => plain(a.t, b.t);
+  let by = byTitle;
+  if (state.inSet) {
+    // Box sets & collections view: each set together (A–Z), its films in release order.
+    sortOn('collection');
+    by = (a, b) => plain(a.k, b.k) || (a.i.year || 9999) - (b.i.year || 9999) || byTitle(a, b);
+  } else if (state.sort === 'recent') {
+    by = (a, b) => plain(b.i.created_at || '', a.i.created_at || '');
+  } else if (state.sort === 'creator') {
     // Items with no artist / director / author go to the end, not the top.
-    creator: (a, b) => (!a.creator - !b.creator) || byKey(a.creator, b.creator) || byTitle(a, b),
-    year: (a, b) => (b.year || 0) - (a.year || 0) || byTitle(a, b),
-    format: (a, b) => cmp(a.format, b.format) || byTitle(a, b),
-    // By genre, then A–Z; items without a genre go last.
-    genre: (a, b) => (!a.genre - !b.genre) || cmp(a.genre, b.genre) || byTitle(a, b),
-  }[state.sort] || byTitle;
-  return list.sort(by);
+    sortOn('creator');
+    by = (a, b) => (!a.i.creator - !b.i.creator) || plain(a.k, b.k) || byTitle(a, b);
+  } else if (state.sort === 'year') {
+    by = (a, b) => (b.i.year || 0) - (a.i.year || 0) || byTitle(a, b);
+  } else if (state.sort === 'format' || state.sort === 'genre') {
+    // By format / genre, then A–Z (two spellings such as "Rock" and "rock" stay apart); none goes last.
+    const f = state.sort;
+    sortOn(f);
+    by = (a, b) => (!a.i[f] - !b.i[f]) || plain(a.k, b.k) || plain(a.i[f] || '', b.i[f] || '') || byTitle(a, b);
+  }
+  return rows.sort(by).map(r => r.i);
 }
 
 // A photo kept in the item itself ("data:…") is a long piece of text (100–200 KB). It is never written
@@ -438,23 +449,35 @@ function renderLabelFilters(viewItems) {
   if (!show) {
     state.labels = noLabels(); state.inSet = false;
   } else {
-    // Count what each chip would show, given the other chips already chosen.
-    const countFor = (field, value) => films.filter(i => i[field] === value && (!state.format || i.format === state.format) &&
-      (!state.genre || i.genre === state.genre) && Object.entries(state.labels).every(([f, v]) => f === field || !v || i[f] === v)).length;
+    // Count what each chip would show, given the other chips already chosen: one pass over the films.
+    // A film is counted under a field if it matches every chosen chip of the other fields.
+    const counts = Object.fromEntries(LABEL_FIELDS.map(f => [f, new Map()]));
+    const present = Object.fromEntries(LABEL_FIELDS.map(f => [f, new Set()]));
+    const chosen = LABEL_FIELDS.filter(f => state.labels[f]);
+    const add = (f, v) => { if (v) counts[f].set(v, (counts[f].get(v) || 0) + 1); };
+    for (const i of films) {
+      for (const f of LABEL_FIELDS) if (i[f]) present[f].add(i[f]);
+      if ((state.format && i.format !== state.format) || (state.genre && i.genre !== state.genre)) continue;
+      let missed = null, misses = 0;
+      for (const f of chosen) if (i[f] !== state.labels[f]) { missed = f; misses++; }
+      if (misses === 1) add(missed, i[missed]);
+      else if (!misses) for (const f of LABEL_FIELDS) add(f, i[f]);
+    }
+    const countFor = (field, value) => counts[field].get(value) || 0;
     box.innerHTML = LABEL_FIELDS.map(field => {
       const { name, options } = prefs.labels[field];
       // Your choices in your order, then any value an item has that isn't in the list (so nothing is unreachable).
       const values = options.map(o => o.value);
-      for (const i of films) if (i[field] && !values.includes(i[field])) values.push(i[field]);
+      for (const v of present[field]) if (!values.includes(v)) values.push(v);
       // Every label you have stays in place; ones that would show nothing with the current choice are greyed out.
-      const chips = values.filter(v => state.labels[field] === v || films.some(i => i[field] === v)).map(v => [v, countFor(field, v)]);
+      const chips = values.filter(v => state.labels[field] === v || present[field].has(v)).map(v => [v, countFor(field, v)]);
       return chips.length ? `<div class="chip-group" role="group" aria-label="${esc(name)}">${chips.map(([v, n]) =>
         `<button type="button" class="chip${state.labels[field] === v ? ' active' : ''}" data-field="${field}" data-value="${esc(v)}" aria-pressed="${state.labels[field] === v}"${chipOff(n, state.labels[field] === v)}>${esc(optLabel(field, v))} <span class="count">${n}</span></button>`).join('')}</div>` : '';
     }).join('');
   }
   // "Box sets & collections": show only films that belong to one, grouped by set.
   const inSets = films.filter(i => i.collection && (!state.format || i.format === state.format) && (!state.genre || i.genre === state.genre) &&
-    Object.entries(state.labels).every(([f, v]) => !v || i[f] === v)).length;
+    LABEL_FIELDS.every(f => !state.labels[f] || i[f] === state.labels[f])).length;
   if (show && (state.inSet || films.some(i => i.collection))) {
     box.insertAdjacentHTML('beforeend', `<div class="chip-group"><button type="button" class="chip${state.inSet ? ' active' : ''}" data-toggle="inSet" aria-pressed="${!!state.inSet}"${chipOff(inSets, state.inSet)}>Box sets &amp; collections <span class="count">${inSets}</span></button></div>`);
   } else state.inSet = false;
@@ -473,8 +496,8 @@ function fillSuggestions() {
 // Cards are kept and reused while they look the same, so switching tabs or filters (or a sync
 // finishing) only rearranges them: covers aren't loaded and drawn again each time.
 const cardCache = new Map(); // item id -> { html, el }
-function showCards(nodes, card) {
-  const grid = $('#grid');
+// Turn items (and group headings) into card elements, reusing the cards made before.
+function cardEls(nodes, card) {
   const fresh = [];
   const els = nodes.map(n => {
     if (n instanceof Node) return n;
@@ -492,9 +515,30 @@ function showCards(nodes, card) {
     [...t.content.children].forEach((el, k) => { fresh[k].el = el; });
     fillLocalImages(t.content);
   }
-  const list = els.map(e => (e instanceof Node ? e : e.el));
-  const same = list.length === grid.children.length && list.every((el, k) => grid.children[k] === el);
-  if (!same) grid.replaceChildren(...list);
+  return els.map(e => (e instanceof Node ? e : e.el));
+}
+
+// Big collections: only the first cards are put on the page, and more are added as you scroll
+// towards the end. A page with tens of thousands of cards scrolls slowly and redraws slowly;
+// this way the page stays small however many items there are.
+const BATCH = 120;
+const paging = { nodes: [], card: null, shown: 0, key: '' };
+// (Made here if the page is an older copy without it.)
+const moreMark = $('#more') || $('#grid').insertAdjacentElement('afterend',
+  Object.assign(document.createElement('div'), { id: 'more', className: 'more-mark' }));
+const moreWatch = window.IntersectionObserver &&
+  new IntersectionObserver(([e]) => { if (e.isIntersecting) showMore(); }, { rootMargin: '0px 0px 1500px 0px' });
+
+// `key` describes what is listed (tab, filters, sort, search). While it stays the same (an item was
+// edited, a sync finished), the cards you have already scrolled through stay, so nothing jumps.
+function showCards(nodes, card, key) {
+  const grid = $('#grid');
+  const keep = key === paging.key ? paging.shown : 0;
+  Object.assign(paging, { nodes, card, key, shown: moreWatch ? Math.min(nodes.length, Math.max(keep, BATCH)) : nodes.length });
+  const els = cardEls(nodes.slice(0, paging.shown), card);
+  const same = els.length === grid.children.length && els.every((el, k) => grid.children[k] === el);
+  if (!same) grid.replaceChildren(...els);
+  watchForMore();
   // Forget cards of items that were deleted.
   if (cardCache.size > state.items.length + 50) {
     const ids = new Set(state.items.map(i => i.id));
@@ -502,31 +546,59 @@ function showCards(nodes, card) {
   }
 }
 
+// Add the next cards (or, with `upTo`, enough cards to include that position).
+function showMore(upTo = 0) {
+  const { nodes, card, shown } = paging;
+  const next = Math.min(nodes.length, Math.max(shown + BATCH, upTo + 1));
+  if (next <= shown) return;
+  $('#grid').append(...cardEls(nodes.slice(shown, next), card));
+  paging.shown = next;
+  watchForMore();
+}
+
+// Watching again makes the browser report straight away whether the end of the list is still close
+// (a tall screen may need several batches at once).
+function watchForMore() {
+  if (!moreWatch) return;
+  moreWatch.unobserve(moreMark);
+  if (paging.shown < paging.nodes.length) moreWatch.observe(moreMark);
+}
+
 function render() {
   const items = live();
   if (state.category !== 'All' && !catOf(state.category)) state.category = 'All'; // that category was removed
-  const counts = { owned: items.filter(owned).length, wishlist: items.filter(i => i.status === 'wishlist').length, loaned: items.filter(i => owned(i) && i.loaned_to).length };
+  // Counting is done in single passes over the items, so it stays quick with tens of thousands.
+  const counts = { owned: 0, wishlist: 0, loaned: 0 };
+  for (const i of items) {
+    if (!owned(i)) counts.wishlist++;
+    else { counts.owned++; if (i.loaned_to) counts.loaned++; }
+  }
   document.querySelectorAll('#views button').forEach(b => {
     b.classList.toggle('active', b.dataset.view === state.view);
     b.querySelector('.count').textContent = counts[b.dataset.view] || '';
   });
   const viewItems = items.filter(inView);
+  const perCat = new Map();
+  for (const i of viewItems) perCat.set(i.category, (perCat.get(i.category) || 0) + 1);
   document.querySelectorAll('#tabs button').forEach(b => {
     const cat = b.dataset.cat;
-    const n = cat === 'All' ? viewItems.length : viewItems.filter(i => i.category === cat).length;
-    b.querySelector('.count').textContent = n || '';
+    b.querySelector('.count').textContent = (cat === 'All' ? viewItems.length : perCat.get(cat)) || '';
     b.classList.toggle('active', cat === state.category);
   });
-  // Only the formats found in this category (no "CD" under Film & TV).
-  const formats = [...new Set(viewItems.filter(i => state.category === 'All' || i.category === state.category)
-    .map(i => i.format).filter(Boolean))].sort(cmp);
+  // Only the formats and genres found in this category (no "CD" under Film & TV).
+  const formatSet = new Set(), genreSet = new Set();
+  for (const i of viewItems) {
+    if (state.category !== 'All' && i.category !== state.category) continue;
+    if (i.format) formatSet.add(i.format);
+    if (i.genre) genreSet.add(i.genre);
+  }
+  const formats = [...formatSet].sort(cmp);
   if (state.format && !formats.includes(state.format)) state.format = '';
   // On a phone the three menus share one row, so the "all" choices use the shorter words.
   const narrow = innerWidth < 480;
   $('#formatFilter').innerHTML = `<option value="">${narrow ? 'Formats' : 'All formats'}</option>` + formats.map(f => `<option${f === state.format ? ' selected' : ''}>${esc(f)}</option>`).join('');
   // The genres found in this category, A–Z.
-  const genres = [...new Set(viewItems.filter(i => state.category === 'All' || i.category === state.category)
-    .map(i => i.genre).filter(Boolean))].sort(cmp);
+  const genres = [...genreSet].sort(cmp);
   if (state.genre && !genres.includes(state.genre)) state.genre = '';
   const genreMenu = $('#genreFilter');
   genreMenu.disabled = !genres.length;
@@ -563,21 +635,23 @@ function render() {
   if (grouped) {
     // Each box set / collection under its own heading (the list is already in set order).
     const count = n => `${n} ${n === 1 ? 'title' : 'titles'}`;
-    let name, head;
+    let name, head, n = 0;
+    const finish = () => { if (head) head.innerHTML = `${esc(name)} <span>· ${count(n)}</span>`; };
     for (const i of list) {
-      if (!head || name !== groupOf(i)) {
-        name = groupOf(i);
+      const g = groupOf(i);
+      if (!head || name !== g) {
+        finish();
+        name = g; n = 0;
         head = document.createElement('h3');
         head.className = 'group-head';
-        head.dataset.n = 0;
         nodes.push(head);
       }
-      head.dataset.n++;
-      head.innerHTML = `${esc(name)} <span>· ${count(+head.dataset.n)}</span>`;
+      n++;
       nodes.push(i);
     }
+    finish();
   } else nodes.push(...list);
-  showCards(nodes, card);
+  showCards(nodes, card, JSON.stringify([state.view, state.category, state.format, state.genre, state.labels, state.inSet, state.sort, state.query]));
 
   const empty = $('#empty');
   const renamed = v => prefs.views[v] !== VIEW_NAMES[v];
@@ -803,7 +877,7 @@ async function saveItem(e) {
 
 // After adding: if the new item is hidden by the tab, filters or search, switch to where it is, then scroll to it.
 function showItem(item) {
-  if (!filtered().some(i => i.id === item.id)) {
+  if (!paging.nodes.some(n => n.id === item.id)) {
     Object.assign(state, {
       view: item.status === 'wishlist' ? 'wishlist' : 'owned', category: item.category, format: '', genre: '', inSet: false, query: '',
       labels: noLabels(),
@@ -811,7 +885,15 @@ function showItem(item) {
     $('#search').value = '';
     render();
   }
-  document.querySelector(`#grid .item[data-id="${CSS.escape(item.id)}"]`)?.scrollIntoView({ block: 'center' });
+  // It may be further down than the cards shown so far: those are added first. In a very big list it can
+  // be thousands of cards further on; then the list stays as it is (the "Added" message still shows).
+  const at = paging.nodes.findIndex(n => n.id === item.id);
+  if (at >= paging.shown && at < paging.shown + 1000) showMore(at);
+  const card = $('#grid').querySelector(`.item[data-id="${CSS.escape(item.id)}"]`);
+  if (!card) return;
+  card.scrollIntoView({ block: 'center' });
+  // Cards on the way only get their real height once drawn, which can move it: centre it again after that.
+  requestAnimationFrame(() => requestAnimationFrame(() => card.scrollIntoView({ block: 'center' })));
 }
 
 async function deleteItem() {

@@ -142,6 +142,7 @@ h1 { font-size: 22px; margin: 0; letter-spacing: -.02em; white-space: nowrap; }
   padding: 0 max(16px, env(safe-area-inset-left)) 96px;
 }
 @media (min-width: 720px) { .grid { grid-template-columns: repeat(auto-fill, minmax(190px, 1fr)); gap: 16px; } }
+.more-mark { height: 1px; } /* end of the list: more cards are added as it comes near */
 .item {
   background: var(--surface); border: 0; border-radius: var(--radius); overflow: hidden;
   box-shadow: var(--shadow); text-align: left; padding: 0; display: flex; flex-direction: column;
