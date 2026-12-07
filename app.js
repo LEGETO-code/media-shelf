@@ -9,7 +9,7 @@ import { resolvePrefs, LABEL_FIELDS, VIEW_NAMES } from './prefs.js';
 import { openCustomize } from './customize.js';
 import { makeXlsx, sheetDate } from './xlsx.js';
 
-const APP_VERSION = '2.11.0';
+const APP_VERSION = '2.11.1';
 // Film & TV labels (Type, Style, Audience) plus the box set. Each is optional; tap a selected choice again to clear it.
 // Their names and choices can be changed in Settings → Names & categories (see prefs.js).
 const FILM_FIELDS = [...LABEL_FIELDS, 'collection'];
@@ -526,26 +526,31 @@ function filtered() {
     (!state.inSet || !!i.collection) &&
     (!state.genre || i.genre === state.genre) &&
     (!q || matchesQuery(i, q)));
+  return inOrder(list, state.sort, state.inSet);
+}
+
+/** A list in one of the app's orders (the Sort menu, or the box set view). The spreadsheet uses it too. */
+function inOrder(list, sort, inSet = false) {
   // Each item's sort text is looked up once (t: title, k: the field sorted by), then the list is sorted on it.
   const rows = list.map(i => ({ i, t: orderKeyOf(i.title), k: '' }));
   const sortOn = f => rows.forEach(r => { r.k = orderKeyOf(r.i[f]); });
   const byTitle = (a, b) => plain(a.t, b.t);
   let by = byTitle;
-  if (state.inSet) {
-    // Box sets & collections view: each set together (A–Z), its films in release order.
+  if (inSet) {
+    // Box sets & collections: each set together (A–Z), its films in release order (anything not in a set last).
     sortOn('collection');
-    by = (a, b) => plain(a.k, b.k) || (a.i.year || 9999) - (b.i.year || 9999) || byTitle(a, b);
-  } else if (state.sort === 'recent') {
+    by = (a, b) => (!a.i.collection - !b.i.collection) || plain(a.k, b.k) || (a.i.year || 9999) - (b.i.year || 9999) || byTitle(a, b);
+  } else if (sort === 'recent') {
     by = (a, b) => plain(b.i.created_at || '', a.i.created_at || '');
-  } else if (state.sort === 'creator') {
+  } else if (sort === 'creator') {
     // Items with no artist / director / author go to the end, not the top.
     sortOn('creator');
     by = (a, b) => (!a.i.creator - !b.i.creator) || plain(a.k, b.k) || byTitle(a, b);
-  } else if (state.sort === 'year') {
+  } else if (sort === 'year') {
     by = (a, b) => (b.i.year || 0) - (a.i.year || 0) || byTitle(a, b);
-  } else if (state.sort === 'format' || state.sort === 'genre') {
+  } else if (sort === 'format' || sort === 'genre') {
     // By format / genre, then A–Z (two spellings such as "Rock" and "rock" stay apart); none goes last.
-    const f = state.sort;
+    const f = sort;
     sortOn(f);
     by = (a, b) => (!a.i[f] - !b.i[f]) || plain(a.k, b.k) || plain(a.i[f] || '', b.i[f] || '') || byTitle(a, b);
   }
@@ -1727,16 +1732,34 @@ async function exportBackup() {
 
 // The collection as an Excel file: a tab with everything, one for each of your lists (My shelf, Want
 // list, Lent to friends) and one for each category, each with a filter button on every column heading,
-// so it can be sorted and narrowed down in Excel much like in the app. Columns nobody uses are left out.
+// so it can be narrowed down in Excel like in the app. Columns nobody uses are left out.
+// The rows come in the order the app is sorted in, and a "Sort:" column for each of the app's orders
+// (the Sort menu, and box sets) numbers them 1, 2, 3… in that order: sort one of those Smallest to
+// Largest and the tab is in exactly the app's order, which Excel's own A–Z can't always give.
 async function exportSpreadsheet() {
-  // A–Z like the app (each title's sort text worked out once).
-  const items = live().map(i => [orderKeyOf(i.title), i]).sort((a, b) => plain(a[0], b[0])).map(x => x[1]);
+  const base = live();
+  const items = inOrder(base, state.sort);
   const busy = items.length > 3000;
   if (busy) toast('Making the spreadsheet…', 600000);
+  // A moment for the page when it has been busy for a while (scheduler.yield, unlike a timer, is not slowed
+  // to a second when the app is in the background).
+  let last = performance.now();
+  const breath = async () => {
+    if (performance.now() - last < 25) return;
+    await (globalThis.scheduler?.yield ? scheduler.yield() : new Promise(r => setTimeout(r)));
+    last = performance.now();
+  };
   try {
+    // Prices: the sign most of them were typed with (£, $, €) is kept; a price in another one stays as typed.
+    const PRICE = /^\s*([£$€]?)\s*(\d+(?:[.,]\d{1,2})?)\s*([£$€]?)\s*$/;
+    const signs = {};
+    for (const i of base) { const m = PRICE.exec(String(i.price ?? '')); const s = m && (m[1] || m[3]); if (s) signs[s] = (signs[s] || 0) + 1; }
+    const currency = Object.keys(signs).sort((a, b) => signs[b] - signs[a])[0] || '';
     const amount = v => {
-      const m = /^\s*[£$€]?\s*(\d+(?:[.,]\d{1,2})?)\s*[£$€]?\s*$/.exec(String(v ?? ''));
-      return m ? Number(m[1].replace(',', '.')) : v;
+      const m = PRICE.exec(String(v ?? ''));
+      if (!m || (m[1] && m[3])) return v;
+      const s = m[1] || m[3];
+      return !s || s === currency ? Number(m[2].replace(',', '.')) : v;
     };
     const yearOf = v => (/^\d{1,4}$/.test(String(v ?? '').trim()) ? Number(v) : v);
     const dateOf = v => sheetDate(v) ?? v;
@@ -1749,10 +1772,10 @@ async function exportSpreadsheet() {
       { name: 'Box set / collection', get: i => i.collection, max: 40 },
       { name: 'Genre', get: i => i.genre }, { name: 'Genre detail', get: i => i.subgenre, max: 30 },
       { name: 'Year', get: i => yearOf(i.year) },
-      { name: 'Status', get: i => (i.status === 'wishlist' ? prefs.views.wishlist : prefs.views.owned) },
+      { name: 'Status', get: i => (i.status === 'wishlist' ? 'Wishlist' : 'Own') },
       { name: 'Barcode', get: i => (i.barcode == null ? '' : String(i.barcode)), text: true },
       { name: 'Edition', get: i => i.edition, max: 30 }, { name: 'Condition', get: i => i.condition },
-      { name: 'Price paid', get: i => amount(i.price), style: 'money' },
+      { name: 'Price paid', get: i => amount(i.price), style: 'money', currency },
       { name: 'Date bought', get: i => dateOf(i.purchase_date), style: 'date' },
       { name: 'Where kept', get: i => i.location, max: 30 },
       { name: 'Lent to', get: i => (owned(i) ? i.loaned_to : '') },
@@ -1762,27 +1785,57 @@ async function exportSpreadsheet() {
     ];
     // Each item's row is worked out once (a few thousand at a time) and shared by the tabs it is on.
     const filled = all.map(() => false);
-    const rows = [];
+    const full = [];
     for (let k = 0; k < items.length; k++) {
-      const row = all.map((c, n) => { const v = c.get(items[k]); if (v != null && v !== '') filled[n] = true; return v; });
-      rows.push(row);
-      if (k % 3000 === 2999) await new Promise(r => setTimeout(r));
+      full.push(all.map((c, n) => { const v = c.get(items[k]); if (v != null && v !== '') filled[n] = true; return v; }));
+      if (k % 500 === 499) await breath();
     }
     const keep = all.map((c, n) => n === 0 || filled[n]);
-    const columns = all.filter((c, n) => keep[n]);
+    const rows = [];
+    for (let k = 0; k < items.length; k++) {
+      rows.push(full[k].filter((v, n) => keep[n]));
+      full[k] = null;
+      if (k % 500 === 499) await breath();
+    }
+
+    // The app's orders, named as in its Sort menu (an order on a field nobody fills in is left out).
+    const used = f => base.some(i => i[f]);
+    const orders = [...$('#sort').options]
+      .filter(o => !['creator', 'year', 'format', 'genre'].includes(o.value) || used(o.value))
+      .map(o => ({ name: `Sort: ${o.textContent}`, sort: o.value }));
+    if (used('collection')) orders.push({ name: 'Sort: Box sets & collections', inSet: true });
+
     const tabs = [
       { name: 'All items', test: () => true },
       { name: prefs.views.owned, test: owned },
       { name: prefs.views.wishlist, test: i => i.status === 'wishlist' },
       { name: prefs.views.loaned, test: i => owned(i) && !!i.loaned_to },
       ...prefs.cats.map(c => ({ name: c.name, test: i => i.category === c.id })),
-    ].map(t => ({ ...t, rows: [] }));
+    ].map(t => ({ ...t, idx: [], at: new Int32Array(items.length).fill(-1) }));
     for (let k = 0; k < items.length; k++) {
-      const row = rows[k].filter((v, n) => keep[n]);
-      for (const t of tabs) if (t.test(items[k])) t.rows.push(row);
-      if (k % 3000 === 2999) await new Promise(r => setTimeout(r));
+      for (const t of tabs) if (t.test(items[k])) { t.at[k] = t.idx.length; t.idx.push(k); }
+      if (k % 500 === 499) await breath();
     }
-    const sheets = tabs.filter((t, k) => k === 0 || t.rows.length);
+    // Number each tab's rows 1, 2, 3… in each order.
+    const where = new Map(items.map((i, k) => [i, k]));
+    for (const t of tabs) t.ranks = orders.map(() => new Int32Array(t.idx.length));
+    for (let o = 0; o < orders.length; o++) {
+      await breath();
+      const seq = orders[o].sort === state.sort ? items : inOrder(base, orders[o].sort, orders[o].inSet);
+      await breath();
+      const next = tabs.map(() => 0);
+      for (let s = 0; s < seq.length; s++) {
+        const k = where.get(seq[s]);
+        for (let n = 0; n < tabs.length; n++) { const r = tabs[n].at[k]; if (r >= 0) tabs[n].ranks[o][r] = ++next[n]; }
+        if (s % 1000 === 999) await breath();
+      }
+    }
+    const columns = [...all.filter((c, n) => keep[n]), ...orders.map(o => ({ name: o.name, look: 'sort' }))];
+    const sheets = tabs.filter((t, n) => n === 0 || t.idx.length).map(t => ({
+      name: t.name,
+      count: t.idx.length,
+      row: r => rows[t.idx[r]].concat(Array.from(t.ranks, a => a[r])),
+    }));
     const file = await makeXlsx(columns, sheets);
     if (busy) $('#toast').hidden = true;
     await saveFile(file, `media-shelf-${today()}.xlsx`, 'Media Shelf spreadsheet');

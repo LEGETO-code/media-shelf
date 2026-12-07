@@ -90,14 +90,15 @@ function zip(entries) {
 }
 
 // ---------- the spreadsheet ----------
-// Cell looks: 0 plain, 1 heading, 2 date, 3 amount (two decimals).
+// Cell looks: 0 plain, 1 heading, 2 date, 3 amount (two decimals, with the currency sign if there is one),
+// 4 heading of a "Sort:" column (another colour), 5 number in a "Sort:" column (grey).
 const STYLE = { date: 2, money: 3 };
-const STYLES = `${XML_HEAD}<styleSheet xmlns="${NS}">
-<fonts count="2"><font><sz val="11"/><name val="Calibri"/><family val="2"/></font><font><b/><sz val="11"/><name val="Calibri"/><family val="2"/></font></fonts>
-<fills count="3"><fill><patternFill patternType="none"/></fill><fill><patternFill patternType="gray125"/></fill><fill><patternFill patternType="solid"><fgColor rgb="FFDCE6F2"/><bgColor indexed="64"/></patternFill></fill></fills>
+const styles = currency => `${XML_HEAD}<styleSheet xmlns="${NS}">${currency ? `<numFmts count="1"><numFmt numFmtId="164" formatCode="${xml(`"${currency}"#,##0.00`)}"/></numFmts>` : ''}
+<fonts count="3"><font><sz val="11"/><name val="Calibri"/><family val="2"/></font><font><b/><sz val="11"/><name val="Calibri"/><family val="2"/></font><font><sz val="11"/><color rgb="FF808080"/><name val="Calibri"/><family val="2"/></font></fonts>
+<fills count="4"><fill><patternFill patternType="none"/></fill><fill><patternFill patternType="gray125"/></fill><fill><patternFill patternType="solid"><fgColor rgb="FFDCE6F2"/><bgColor indexed="64"/></patternFill></fill><fill><patternFill patternType="solid"><fgColor rgb="FFFFF2CC"/><bgColor indexed="64"/></patternFill></fill></fills>
 <borders count="2"><border><left/><right/><top/><bottom/><diagonal/></border><border><left/><right/><top/><bottom style="thin"><color rgb="FF8EA9C8"/></bottom><diagonal/></border></borders>
 <cellStyleXfs count="1"><xf numFmtId="0" fontId="0" fillId="0" borderId="0"/></cellStyleXfs>
-<cellXfs count="4"><xf numFmtId="0" fontId="0" fillId="0" borderId="0" xfId="0"/><xf numFmtId="0" fontId="1" fillId="2" borderId="1" xfId="0" applyFont="1" applyFill="1" applyBorder="1"/><xf numFmtId="14" fontId="0" fillId="0" borderId="0" xfId="0" applyNumberFormat="1"/><xf numFmtId="2" fontId="0" fillId="0" borderId="0" xfId="0" applyNumberFormat="1"/></cellXfs>
+<cellXfs count="6"><xf numFmtId="0" fontId="0" fillId="0" borderId="0" xfId="0"/><xf numFmtId="0" fontId="1" fillId="2" borderId="1" xfId="0" applyFont="1" applyFill="1" applyBorder="1"/><xf numFmtId="14" fontId="0" fillId="0" borderId="0" xfId="0" applyNumberFormat="1"/><xf numFmtId="${currency ? 164 : 2}" fontId="0" fillId="0" borderId="0" xfId="0" applyNumberFormat="1"/><xf numFmtId="0" fontId="1" fillId="3" borderId="1" xfId="0" applyFont="1" applyFill="1" applyBorder="1"/><xf numFmtId="0" fontId="2" fillId="0" borderId="0" xfId="0" applyFont="1"/></cellXfs>
 <cellStyles count="1"><cellStyle name="Normal" xfId="0" builtinId="0"/></cellStyles>
 </styleSheet>`;
 
@@ -123,14 +124,19 @@ export function sheetDate(s) {
 
 /**
  * Make an .xlsx file. Returns a Blob.
- * columns: [{ name, style?: 'date' | 'money', text?: true (always as text, e.g. barcodes), max?: widest it gets }]
- * sheets: [{ name, rows: [[value per column]] }]. A value is a number, a piece of text, or empty (null / '').
+ * columns: [{ name, style?: 'date' | 'money', currency?: '£' (for money), text?: true (always as text, e.g. barcodes),
+ *   max?: widest it gets, look?: 'sort' (a heading in another colour, grey numbers) }]
+ * sheets: [{ name, rows: [[value per column]] }], or [{ name, count, row: r => [value per column] }] to give
+ * the rows one at a time. A value is a number, a piece of text, or empty (null / '').
  */
 export async function makeXlsx(columns, sheets) {
   lastPause = performance.now();
   const names = sheetNames(sheets.map(s => s.name));
   const last = colName(columns.length - 1);
   const letters = columns.map((c, n) => colName(n));
+  const countOf = s => (s.row ? s.count : s.rows.length);
+  const rowOf = s => (s.row ? s.row : r => s.rows[r]);
+  const currency = columns.find(c => c.style === 'money' && c.currency)?.currency || '';
 
   // Texts are stored once and referred to by number (the usual way, and smaller).
   const strings = new Map();
@@ -139,9 +145,10 @@ export async function makeXlsx(columns, sheets) {
 
   // Column widths, from the longest value (within limits).
   const widths = columns.map(c => Math.max(c.name.length + 3, 6));
-  for (const { rows } of sheets.slice(0, 1)) {
-    for (let r = 0; r < rows.length; r++) {
-      const row = rows[r];
+  for (const sheet of sheets.slice(0, 1)) {
+    const rowAt = rowOf(sheet);
+    for (let r = 0, n = countOf(sheet); r < n; r++) {
+      const row = rowAt(r);
       for (let k = 0; k < columns.length; k++) {
         const v = row[k];
         if (v == null || v === '') continue;
@@ -153,22 +160,23 @@ export async function makeXlsx(columns, sheets) {
   }
   const cols = widths.map((w, k) => `<col min="${k + 1}" max="${k + 1}" width="${Math.min(w, columns[k].max || 50)}" customWidth="1"/>`).join('');
 
-  async function* sheetXml(rows, first) {
-    const lastRow = rows.length + 1;
+  async function* sheetXml(sheet, first) {
+    const count = countOf(sheet), rowAt = rowOf(sheet);
+    const lastRow = count + 1;
     yield `${XML_HEAD}<worksheet xmlns="${NS}" xmlns:r="${REL}"><dimension ref="A1:${last}${lastRow}"/>` +
       `<sheetViews><sheetView workbookViewId="0"${first ? ' tabSelected="1"' : ''}>` +
       '<pane xSplit="1" ySplit="1" topLeftCell="B2" activePane="bottomRight" state="frozen"/>' +
       '<selection pane="topRight"/><selection pane="bottomLeft"/><selection pane="bottomRight" activeCell="B2" sqref="B2"/>' +
       `</sheetView></sheetViews><sheetFormatPr defaultRowHeight="15"/><cols>${cols}</cols><sheetData>` +
-      `<row r="1">${columns.map((c, k) => `<c r="${letters[k]}1" s="1" t="s"><v>${sid(c.name)}</v></c>`).join('')}</row>`;
+      `<row r="1">${columns.map((c, k) => `<c r="${letters[k]}1" s="${c.look === 'sort' ? 4 : 1}" t="s"><v>${sid(c.name)}</v></c>`).join('')}</row>`;
     let out = '';
-    for (let r = 0; r < rows.length; r++) {
-      const row = rows[r], n = r + 2;
+    for (let r = 0; r < count; r++) {
+      const row = rowAt(r), n = r + 2;
       out += `<row r="${n}">`;
       for (let k = 0; k < columns.length; k++) {
         let v = row[k];
         if (v == null || v === '') continue;
-        const c = columns[k], s = STYLE[c.style] || 0;
+        const c = columns[k], s = c.look === 'sort' ? 5 : STYLE[c.style] || 0;
         if (typeof v === 'number' && Number.isFinite(v) && !c.text) {
           out += `<c r="${letters[k]}${n}"${s ? ` s="${s}"` : ''}><v>${v}</v></c>`;
         } else {
@@ -187,7 +195,7 @@ export async function makeXlsx(columns, sheets) {
   }
 
   const sheetEntries = [];
-  for (let k = 0; k < sheets.length; k++) sheetEntries.push(await zipEntry(`xl/worksheets/sheet${k + 1}.xml`, sheetXml(sheets[k].rows, k === 0)));
+  for (let k = 0; k < sheets.length; k++) sheetEntries.push(await zipEntry(`xl/worksheets/sheet${k + 1}.xml`, sheetXml(sheets[k], k === 0)));
 
   async function* sharedXml() {
     yield `${XML_HEAD}<sst xmlns="${NS}" count="${stringUses}" uniqueCount="${strings.size}">`;
@@ -202,7 +210,7 @@ export async function makeXlsx(columns, sheets) {
   const quoted = n => `'${n.replace(/'/g, "''")}'`;
   const workbook = `${XML_HEAD}<workbook xmlns="${NS}" xmlns:r="${REL}"><bookViews><workbookView activeTab="0"/></bookViews><sheets>` +
     names.map((n, k) => `<sheet name="${xml(n)}" sheetId="${k + 1}" r:id="rId${k + 1}"/>`).join('') + '</sheets><definedNames>' +
-    names.map((n, k) => `<definedName name="_xlnm._FilterDatabase" localSheetId="${k}" hidden="1">${xml(quoted(n))}!$A$1:$${last}$${sheets[k].rows.length + 1}</definedName>`).join('') +
+    names.map((n, k) => `<definedName name="_xlnm._FilterDatabase" localSheetId="${k}" hidden="1">${xml(quoted(n))}!$A$1:$${last}$${countOf(sheets[k]) + 1}</definedName>`).join('') +
     '</definedNames></workbook>';
   const workbookRels = `${XML_HEAD}<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships">` +
     names.map((n, k) => `<Relationship Id="rId${k + 1}" Type="${REL}/worksheet" Target="worksheets/sheet${k + 1}.xml"/>`).join('') +
@@ -222,7 +230,7 @@ export async function makeXlsx(columns, sheets) {
     await zipEntry('_rels/.rels', [rootRels]),
     await zipEntry('xl/workbook.xml', [workbook]),
     await zipEntry('xl/_rels/workbook.xml.rels', [workbookRels]),
-    await zipEntry('xl/styles.xml', [STYLES]),
+    await zipEntry('xl/styles.xml', [styles(currency)]),
     await zipEntry('xl/sharedStrings.xml', sharedXml()),
     ...sheetEntries,
   ]);
