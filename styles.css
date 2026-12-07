@@ -142,6 +142,14 @@ h1 { font-size: 22px; margin: 0; letter-spacing: -.02em; white-space: nowrap; }
   padding: 0 max(16px, env(safe-area-inset-left)) 96px;
 }
 @media (min-width: 720px) { .grid { grid-template-columns: repeat(auto-fill, minmax(190px, 1fr)); gap: 16px; } }
+/* Above the cards when the list is narrowed down: "145 items · Music + Audiobooks   Clear". */
+.results {
+  display: flex; align-items: baseline; gap: 10px; font-size: 13px; color: var(--muted);
+  padding: 0 max(16px, env(safe-area-inset-left)) 10px;
+}
+.results-text { flex: 1; min-width: 0; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.results-text b { color: var(--text); font-weight: 600; }
+.results .link { padding: 8px 6px; margin: -8px -6px; font-size: 13px; font-weight: 600; flex-shrink: 0; } /* a bigger tap area, same look */
 .more-mark { height: 1px; } /* end of the list: more cards are added as it comes near */
 .item {
   background: var(--surface); border: 0; border-radius: var(--radius); overflow: hidden;

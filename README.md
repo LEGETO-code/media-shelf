@@ -32,6 +32,7 @@ A free app for cataloguing your physical media (DVD, Blu-ray, 4K UHD, VHS, Laser
 - **Version 2.14.5:** the **All** tab lists **every category you have, with how many items each has** (e.g. 🎬 Film & TV 322 · 🎵 Music 84 · 🎧 Audiobooks 64 · 📚 Books 5 · 🎮 Games 0), all in sight at once even on a phone; tap one to open it. Box sets & series stays next to them.
 - **Version 2.14.6:** the **All** tab shows only your categories: Box sets & series is in each category's tab (and switches off on All, so All always shows everything).
 - **Version 2.15:** on the **All** tab, the category buttons switch on and off, so you can **see any mix of categories together** (e.g. Music + Audiobooks, or Film & TV + Books). Search, the menus and the sort order work on what you've picked; tap a button again to switch it off, or tap All to see everything again. To open one category with its own buttons, use its tab.
+- **Version 2.16:** when anything narrows the list (picked categories, a search, a menu or a filter button), a quiet line above the cards says **how many items are shown and why**, e.g. "145 items · Music + Audiobooks" or "19 items in 6 sets · Animated · Box sets & series", with **Clear** to switch it all off in one tap.
 - Costs nothing. It uses GitHub Pages (free hosting) and Supabase's free plan (sync), with no card, no trial and no subscription.
 
 ## Files

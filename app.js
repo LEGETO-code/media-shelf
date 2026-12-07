@@ -9,7 +9,7 @@ import { resolvePrefs, LABEL_FIELDS, VIEW_NAMES } from './prefs.js';
 import { openCustomize } from './customize.js';
 import { makeXlsx, sheetDate, colName, fitWidths } from './xlsx.js';
 
-const APP_VERSION = '2.15.0';
+const APP_VERSION = '2.16.0';
 // Film & TV labels (Type, Style, Audience). Each is optional; tap a selected choice again to clear it.
 // Their names and choices can be changed in Settings → Names & categories (see prefs.js).
 const noLabels = () => Object.fromEntries(LABEL_FIELDS.map(f => [f, '']));
@@ -711,6 +711,23 @@ function renderLabelFilters(viewItems, perCat) {
   box.innerHTML = html;
 }
 
+// The line above the cards when something narrows the list: how many are shown, what they're narrowed
+// by, and Clear. Hidden when the list is the whole tab (its number is on the tab already).
+function renderResults(n, sets) {
+  const by = [];
+  if (state.category === 'All' && state.picked.size) by.push(prefs.cats.filter(c => state.picked.has(c.id)).map(c => c.name).join(' + '));
+  if (searchKey(state.query)) by.push(`“${state.query.trim()}”`);
+  if (state.format) by.push(state.format);
+  if (state.genre) by.push(state.genre);
+  for (const f of LABEL_FIELDS) if (state.labels[f]) by.push(optLabel(f, state.labels[f]));
+  for (const [g, v] of Object.entries(state.choices)) if (v) by.push(choiceLabel(state.category, g, v));
+  if (state.inSet) by.push('Box sets & series');
+  $('#results').hidden = !by.length;
+  if (!by.length) return;
+  $('#resultsCount').textContent = `${n} ${n === 1 ? 'item' : 'items'}${sets ? ` in ${sets} ${sets === 1 ? 'set' : 'sets'}` : ''}`;
+  $('#resultsBy').textContent = ` · ${by.join(' · ')}`;
+}
+
 // The suggestions under the Genre, Subgenre and Collection boxes: filled when the item form opens,
 // not on every redraw of the list.
 function fillSuggestions() {
@@ -861,6 +878,7 @@ function render() {
       </div>
     </button>`;
   const nodes = [];
+  let groups = 0;
   if (grouped) {
     // Each box set / collection under its own heading (the list is already in set order).
     const count = n => `${n} ${n === 1 ? 'title' : 'titles'}`;
@@ -870,7 +888,7 @@ function render() {
       const g = groupOf(i);
       if (!head || name !== g) {
         finish();
-        name = g; n = 0;
+        name = g; n = 0; groups++;
         head = document.createElement('h3');
         head.className = 'group-head';
         nodes.push(head);
@@ -880,7 +898,8 @@ function render() {
     }
     finish();
   } else nodes.push(...list);
-  showCards(nodes, card, JSON.stringify([state.view, state.category, [...state.picked], state.format, state.genre, state.labels, state.choices, state.inSet, state.sort, state.query]));
+  renderResults(list.length, state.inSet ? groups : 0);
+  showCards(nodes, card,JSON.stringify([state.view, state.category, [...state.picked], state.format, state.genre, state.labels, state.choices, state.inSet, state.sort, state.query]));
 
   const empty = $('#empty');
   const renamed = v => prefs.views[v] !== VIEW_NAMES[v];
@@ -1148,14 +1167,19 @@ async function saveItem(e) {
   scheduleSync();
 }
 
+// Switch off everything that narrows the list: search, the menus, the filter buttons and the categories
+// picked on All. The tab, the view and the sort order stay.
+function clearFilters() {
+  Object.assign(state, { format: '', genre: '', inSet: false, query: '', labels: noLabels(), choices: {} });
+  state.picked.clear();
+  $('#search').value = '';
+}
+
 // After adding: if the new item is hidden by the tab, filters or search, switch to where it is, then scroll to it.
 function showItem(item) {
   if (!paging.nodes.some(n => n.id === item.id)) {
-    Object.assign(state, {
-      view: item.status === 'wishlist' ? 'wishlist' : 'owned', category: item.category, format: '', genre: '', inSet: false, query: '',
-      labels: noLabels(), choices: {},
-    });
-    $('#search').value = '';
+    clearFilters();
+    Object.assign(state, { view: item.status === 'wishlist' ? 'wishlist' : 'owned', category: item.category });
     render();
   }
   // It may be further down than the cards shown so far: those are added first. In a very big list it can
@@ -2300,6 +2324,7 @@ function wire() {
     else return;
     render(); toResults();
   });
+  $('#clearFilters').addEventListener('click', () => { clearFilters(); render(); toResults(); });
   $('#detailFields').addEventListener('click', onFilmLabelClick);
   $('#sort').value = state.sort;
   $('#sort').addEventListener('change', e => { state.sort = e.target.value; localStorage.setItem('sort', state.sort); render(); toResults(); });
