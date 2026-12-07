@@ -284,6 +284,9 @@ input:focus-visible, select:focus-visible, textarea:focus-visible, button:focus-
 
 .search-wrap { position: relative; }
 .search-wrap input { padding-right: 52px; }
+/* A box with a scan button inside it (Barcode). */
+.field > .scan-field { position: relative; display: block; font: inherit; color: inherit; }
+.scan-field input { padding-right: 52px; }
 .search-cam {
   position: absolute; right: 4px; top: 50%; transform: translateY(-50%);
   width: 40px; height: 36px; border: 0; border-radius: 8px; background: var(--accent); color: var(--accent-text);

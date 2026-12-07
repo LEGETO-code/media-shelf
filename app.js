@@ -9,7 +9,7 @@ import { resolvePrefs, LABEL_FIELDS, VIEW_NAMES } from './prefs.js';
 import { openCustomize } from './customize.js';
 import { makeXlsx, sheetDate, colName, fitWidths } from './xlsx.js';
 
-const APP_VERSION = '2.12.0';
+const APP_VERSION = '2.13.0';
 // Film & TV labels (Type, Style, Audience) plus the box set. Each is optional; tap a selected choice again to clear it.
 // Their names and choices can be changed in Settings → Names & categories (see prefs.js).
 const FILM_FIELDS = [...LABEL_FIELDS, 'collection'];
@@ -1184,12 +1184,17 @@ async function findDetails() {
   };
 }
 
-async function scanInForm() {
+// "Scan barcode" at the top of the form: the barcode, and the details found for it online.
+// The scan button in the Barcode box does the same on an empty form; once a title is typed in, it only
+// fills in the barcode, so nothing already chosen or typed (category, format, title…) changes.
+async function scanInForm(e) {
+  const codeOnly = e?.currentTarget?.id === 'barcodeScanBtn' && !!form.title.value.trim();
   const r = await openScanner({ photo: false, title: 'Scan barcode' });
   if (!r || r.type !== 'barcode') return;
   form.barcode.value = r.code;
   $('#moreDetails').open = true;
   checkDuplicatesLive();
+  if (codeOnly) { toast(`Barcode ${r.code} added`); return; }
   if (!navigator.onLine) { toast(`Barcode ${r.code} saved. You're offline, so type the title yourself.`, 4000); return; }
   toast('Looking up the barcode…', 8000);
   const found = await lookupBarcode(r.code);
@@ -2179,6 +2184,7 @@ function wire() {
   $('#titleInput').addEventListener('keydown', e => { if (e.key === 'Enter') { e.preventDefault(); findDetails(); } });
   $('#findDetailsBtn').addEventListener('click', findDetails);
   $('#formScanBtn').addEventListener('click', scanInForm);
+  $('#barcodeScanBtn').addEventListener('click', scanInForm);
   $('#photoCamera').addEventListener('change', onPhotosPicked);
   $('#photoLibrary').addEventListener('change', onPhotosPicked);
   $('#photoStrip').addEventListener('click', onPhotoStripClick);
