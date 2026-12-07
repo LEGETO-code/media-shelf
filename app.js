@@ -9,7 +9,7 @@ import { resolvePrefs, LABEL_FIELDS, VIEW_NAMES } from './prefs.js';
 import { openCustomize } from './customize.js';
 import { makeXlsx, sheetDate, colName, fitWidths } from './xlsx.js';
 
-const APP_VERSION = '2.14.0';
+const APP_VERSION = '2.14.1';
 // Film & TV labels (Type, Style, Audience). Each is optional; tap a selected choice again to clear it.
 // Their names and choices can be changed in Settings → Names & categories (see prefs.js).
 const noLabels = () => Object.fromEntries(LABEL_FIELDS.map(f => [f, '']));
@@ -367,9 +367,21 @@ async function warmFeatures() {
 const scheduleWarm = (ms = 3000) => setTimeout(() => (window.requestIdleCallback || setTimeout)(() => warmFeatures(), { timeout: 5000 }), ms);
 
 // ---------- rendering ----------
+// The whole list in each of the app's orders, kept until an item changes: sorting tens of thousands of
+// items takes a moment, picking the ones to show out of a list already in order hardly any.
+const ordered = new Map(); // order -> every item, in that order
+const listChanged = () => ordered.clear();
+function inOrderAll(sort, inSet) {
+  const key = inSet ? 'sets' : sort;
+  let list = ordered.get(key);
+  if (!list) ordered.set(key, list = inOrder(live(), sort, inSet));
+  return list;
+}
+
 async function load() {
   const [items, saved] = await Promise.all([db.allItems(), db.getMeta('settings')]);
   state.items = items.map(normalizeItem);
+  listChanged();
   settingsRec = saved || {};
   applyPrefs();
   render();
@@ -395,6 +407,7 @@ function putInList(items) {
     const k = itemAt(item.id);
     if (k >= 0) state.items[k] = normalizeItem(item); else state.items.push(normalizeItem(item));
   }
+  listChanged();
   applyPrefs();
   render();
 }
@@ -418,6 +431,7 @@ async function movePicturesToFiles() {
           const k = item ? itemAt(item.id) : -1;
           if (k >= 0) state.items[k] = normalizeItem(item);
         }
+        listChanged(); // the kept orders still hold the old copies
       }
       if (r.next == null) break;
       after = r.next;
@@ -434,6 +448,7 @@ function applyPrefs() {
   if (sig !== prefsSig) {
     prefsSig = sig;
     searchCache = new WeakMap(); // search also finds the new names
+    warmSearch();
     renderNav();
   }
   renderProfile();
@@ -522,6 +537,22 @@ function searchText(i) {
   }
   return t;
 }
+// Every item's search text is worked out in quiet moments after start-up (and after a rename), a little
+// at a time, so the first letter typed in a big collection doesn't wait for all of it.
+const whenIdle = fn => (window.requestIdleCallback ? requestIdleCallback(fn, { timeout: 1000 }) : setTimeout(fn, 30));
+let searchRun = 0;
+function warmSearch() {
+  const run = ++searchRun;
+  let k = 0;
+  const step = () => {
+    const list = state.items;
+    if (run !== searchRun) return; // started again since
+    const end = performance.now() + 8;
+    while (k < list.length && performance.now() < end) { const i = list[k++]; if (!i.deleted) searchText(i); }
+    if (k < list.length) whenIdle(step);
+  };
+  whenIdle(step);
+}
 function matchesQuery(i, q) {
   const t = searchText(i);
   return q.words.every(w => t.words.includes(w)) || t.compact.includes(q.compact);
@@ -532,7 +563,8 @@ function filtered() {
   const q = key && { words: key.split(' '), compact: key.replace(/ /g, '') };
   const chosen = Object.entries(state.labels).filter(([, v]) => v);
   const picks = Object.entries(state.choices).filter(([, v]) => v);
-  const list = live().filter(i => inView(i) &&
+  // The list is already in the chosen order, so picking items out keeps it.
+  return inOrderAll(state.sort, state.inSet).filter(i => inView(i) &&
     (state.category === 'All' || i.category === state.category) &&
     (!state.format || i.format === state.format) &&
     chosen.every(([f, v]) => i[f] === v) &&
@@ -540,7 +572,6 @@ function filtered() {
     (!state.inSet || !!i.collection) &&
     (!state.genre || i.genre === state.genre) &&
     (!q || matchesQuery(i, q)));
-  return inOrder(list, state.sort, state.inSet);
 }
 
 /** A list in one of the app's orders (the Sort menu, or the box set view). The spreadsheet uses it too. */
@@ -606,7 +637,6 @@ function renderLabelFilters(viewItems) {
   if (!film) state.labels = noLabels();
   // A choice of another category (or of a group since removed) no longer applies.
   for (const g of Object.keys(state.choices)) if (!cat?.groups.some(x => x.id === g)) delete state.choices[g];
-  const pool = all ? viewItems : viewItems.filter(i => i.category === state.category);
 
   // Each row of buttons: what it reads from an item, its choices in your order, and the one chosen.
   const facets = film
@@ -625,14 +655,15 @@ function renderLabelFilters(viewItems) {
   const counts = every.map(() => new Map()), present = every.map(() => new Set());
   const chosen = every.map((f, n) => n).filter(n => every[n].on);
   const add = (n, v) => { if (v) counts[n].set(v, (counts[n].get(v) || 0) + 1); };
-  for (const i of pool) {
-    const vals = every.map(f => f.get(i));
-    vals.forEach((v, n) => { if (v) present[n].add(v); });
+  const R = every.length, vals = new Array(R);
+  for (const i of viewItems) {
+    if (!all && i.category !== state.category) continue;
+    for (let n = 0; n < R; n++) { const v = vals[n] = every[n].get(i); if (v) present[n].add(v); }
     if ((state.format && i.format !== state.format) || (genreMenu && i.genre !== state.genre)) continue;
     let missed = -1, misses = 0;
     for (const n of chosen) if (vals[n] !== every[n].on) { missed = n; if (++misses > 1) break; }
     if (misses === 1) add(missed, vals[missed]);
-    else if (!misses) vals.forEach((v, n) => add(n, v));
+    else if (!misses) for (let n = 0; n < R; n++) add(n, vals[n]);
   }
 
   let html = facets.map((f, n) => {
@@ -743,31 +774,30 @@ function watchForMore() {
 function render() {
   const items = live();
   if (state.category !== 'All' && !catOf(state.category)) state.category = 'All'; // that category was removed
-  // Counting is done in single passes over the items, so it stays quick with tens of thousands.
+  // Everything is counted in one pass over the items, so it stays quick with tens of thousands:
+  // the three lists, each tab, and the formats and genres found in this category (no "CD" under Film & TV).
   const counts = { owned: 0, wishlist: 0, loaned: 0 };
+  const viewItems = [], perCat = new Map(), formatSet = new Set(), genreSet = new Set();
+  const anyCat = state.category === 'All';
   for (const i of items) {
     if (!owned(i)) counts.wishlist++;
     else { counts.owned++; if (i.loaned_to) counts.loaned++; }
+    if (!inView(i)) continue;
+    viewItems.push(i);
+    perCat.set(i.category, (perCat.get(i.category) || 0) + 1);
+    if (!anyCat && i.category !== state.category) continue;
+    if (i.format) formatSet.add(i.format);
+    if (i.genre) genreSet.add(i.genre);
   }
   document.querySelectorAll('#views button').forEach(b => {
     b.classList.toggle('active', b.dataset.view === state.view);
     b.querySelector('.count').textContent = counts[b.dataset.view] || '';
   });
-  const viewItems = items.filter(inView);
-  const perCat = new Map();
-  for (const i of viewItems) perCat.set(i.category, (perCat.get(i.category) || 0) + 1);
   document.querySelectorAll('#tabs button').forEach(b => {
     const cat = b.dataset.cat;
     b.querySelector('.count').textContent = (cat === 'All' ? viewItems.length : perCat.get(cat)) || '';
     b.classList.toggle('active', cat === state.category);
   });
-  // Only the formats and genres found in this category (no "CD" under Film & TV).
-  const formatSet = new Set(), genreSet = new Set();
-  for (const i of viewItems) {
-    if (state.category !== 'All' && i.category !== state.category) continue;
-    if (i.format) formatSet.add(i.format);
-    if (i.genre) genreSet.add(i.genre);
-  }
   const formats = [...formatSet].sort(cmp);
   if (state.format && !formats.includes(state.format)) state.format = '';
   // On a phone the three menus share one row, so the "all" choices use the shorter words.
@@ -1717,6 +1747,7 @@ function wirePictures() {
     if (grid && !grid.querySelector('.pic-pick')) grid.innerHTML = NO_COVERS;
   }, true);
   $('#picDialog').addEventListener('close', () => {
+    if ($('#picDialog').open) return; // a late "close" from the last time: it has been opened again since
     picRun = null;
     if ($('#settingsDialog').open) refreshSettings();
     scheduleWarm();

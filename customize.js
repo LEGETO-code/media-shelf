@@ -2,7 +2,7 @@
 // emoji), add your own categories, give each category choices of its own (Version, Binding,
 // Platform…) and a Box set / series box, and change the Film & TV choices (Type, Style, Audience).
 // Nothing is saved until you tap Save.
-import { BUILTIN_CATEGORIES, VIEW_NAMES, LABEL_GROUPS, LABEL_FIELDS, KINDS, RESERVED, kindCreator, kindIcon, suggestionsFor } from './prefs.js';
+import { BUILTIN_CATEGORIES, VIEW_NAMES, LABEL_GROUPS, LABEL_FIELDS, KINDS, RESERVED, kindCreator, kindIcon, suggestionsFor, LATER_KEYS } from './prefs.js';
 
 const $ = s => document.querySelector(s);
 const esc = s => String(s ?? '').replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
@@ -109,7 +109,7 @@ function catHTML(c, n, open, openKeys) {
     <details class="more edit" data-key="cat:${esc(c.id)}"${open ? ' open' : ''}>
       <summary><span class="sum"><span class="sum-icon">${esc(c.icon)}</span><span class="sum-name">${esc(c.name)}</span></span><span class="muted">${used || ''}</span></summary>
       <div class="icon-name">
-        <label class="field"><span>Icon</span><input data-cat="${n}" data-k="icon" value="${esc(c.icon)}" maxlength="8" autocomplete="off"></label>
+        <label class="field"><span>Icon</span><input data-cat="${n}" data-k="icon" value="${esc(c.icon)}" maxlength="16" autocomplete="off"></label>
         <label class="field"><span>Name</span><input data-cat="${n}" data-k="name" value="${esc(c.name)}" placeholder="${esc(builtin?.name || c.id)}" maxlength="30" autocomplete="off"></label>
       </div>
       <div class="icon-grid" role="group" aria-label="Pick an icon">
@@ -126,7 +126,7 @@ function catHTML(c, n, open, openKeys) {
         <p class="muted small">${c.like === 'Movies' ? 'Type, Style and Audience are further down. Add more choices of this category’s own here.' : 'Picked with a tap when adding something, and shown as filter buttons in this tab.'}</p>
         ${c.groups.length ? `<div class="edit-list">${c.groups.map((g, k) => catGroupHTML(c, n, g, k, openKeys)).join('')}</div>` : ''}
         <div class="input-with-btn">
-          <input data-new-group="${n}" placeholder="Add a group of choices, e.g. ${c.like === 'Movies' ? 'Edition' : 'Platform'}" maxlength="24" autocomplete="off" aria-label="New group of choices for ${esc(c.name)}">
+          <input data-new-group="${n}" placeholder="New group, e.g. ${c.like === 'Movies' ? 'Edition' : 'Platform'}" maxlength="24" autocomplete="off" aria-label="New group of choices for ${esc(c.name)}">
           <button type="button" class="btn ghost" data-add-group="${n}">Add</button>
         </div>
       </div>
@@ -366,7 +366,8 @@ function collect() {
     }
     labels[f] = { name: g.name.trim() || LABEL_GROUPS[f].name, options };
   }
-  return { views, categories, labels };
+  // The choices added to the suggestions since were shown here, so from now on they are yours to keep or remove.
+  return { views, categories, labels, added: LATER_KEYS };
 }
 
 let wired = false;
@@ -374,7 +375,8 @@ function wire() {
   if (wired) return;
   wired = true;
   body().addEventListener('input', onInput);
-  body().addEventListener('change', e => { if (e.target.dataset.k === 'like') onInput(e); });
+  // A menu, and a tick box (older Safari doesn't report ticking one as "input"), report a change.
+  body().addEventListener('change', e => { if (e.target.dataset.k === 'like' || e.target.dataset.series) onInput(e); });
   body().addEventListener('click', onClick);
   body().addEventListener('keydown', onKeydown);
   $('#customForm').addEventListener('submit', e => {
@@ -383,7 +385,9 @@ function wire() {
     try { result = collect(); } catch (err) { return showError(err.message); }
     finish(result);
   });
-  dlg().addEventListener('close', () => finish(null));
+  // A late "close" from the last time (the page was busy or in the background) must not end the editor
+  // opened since then, or its Save would be lost.
+  dlg().addEventListener('close', () => { if (!dlg().open) finish(null); });
 }
 
 function finish(value) {

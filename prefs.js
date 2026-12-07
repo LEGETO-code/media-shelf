@@ -35,7 +35,7 @@ export const RESERVED = ['All', '__settings__'];
 const AUDIENCE_GROUP = { id: 'audience', name: 'Audience', options: ['Kids & family', 'Teens', 'Adults'] };
 const SUGGESTED_GROUPS = {
   audiobooks: [{ id: 'version', name: 'Version', options: ['Unabridged', 'Abridged', 'Dramatised', 'Full cast'] }, AUDIENCE_GROUP],
-  books: [{ id: 'binding', name: 'Binding', options: ['Hardback', 'Paperback', 'Box set'] },
+  books: [{ id: 'binding', name: 'Binding', options: ['Hardback', 'Paperback', 'Box set', 'Kindle'] },
     { id: 'kind', name: 'Kind', options: ['Fiction', 'Non-fiction'] }, AUDIENCE_GROUP],
 };
 const isBooks = name => /^(my )?books?$/i.test(String(name || '').trim());
@@ -45,6 +45,18 @@ const suggestedGroups = c => (c.id === 'Audiobooks' ? SUGGESTED_GROUPS.audiobook
 const suggestedSeries = c => c.like === 'Movies' || c.id === 'Audiobooks' || isBooks(c.name);
 /** What a new category starts with ({ id, like, name }): the suggested choices and Box set / series box. */
 export const suggestionsFor = c => ({ groups: suggestedGroups(c), series: suggestedSeries(c) });
+// Choices added to the suggestions after they first came out. Choices you had already saved get each one
+// once (Settings → Names & categories then records it in "added"), so one you remove stays removed.
+const LATER = [{ key: 'books-kindle', books: true, group: 'binding', value: 'Kindle' }];
+export const LATER_KEYS = LATER.map(a => a.key);
+function addLater(cat, s) {
+  for (const a of LATER) {
+    if (s.added?.includes(a.key) || (a.books && !isBooks(cat.name))) continue;
+    const g = cat.groups.find(x => x.id === a.group);
+    const same = o => [o.value, o.label].some(v => v.toLowerCase() === a.value.toLowerCase());
+    if (g && !g.options.some(same)) g.options.push({ value: a.value, label: a.value });
+  }
+}
 
 const clean = v => (typeof v === 'string' ? v.trim() : '');
 
@@ -79,6 +91,7 @@ export function resolvePrefs(s, used = []) {
       creator: clean(c.creator) || kindCreator(like),
     };
     cat.groups = groupsOf(c.groups, cat);
+    if (Array.isArray(c.groups)) addLater(cat, s);
     cat.series = typeof c.series === 'boolean' ? c.series : suggestedSeries(cat);
     cats.push(cat);
     seen.add(c.id);
