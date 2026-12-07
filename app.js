@@ -9,7 +9,7 @@ import { resolvePrefs, LABEL_FIELDS, VIEW_NAMES } from './prefs.js';
 import { openCustomize } from './customize.js';
 import { makeXlsx, sheetDate, colName, fitWidths } from './xlsx.js';
 
-const APP_VERSION = '2.14.4';
+const APP_VERSION = '2.14.5';
 // Film & TV labels (Type, Style, Audience). Each is optional; tap a selected choice again to clear it.
 // Their names and choices can be changed in Settings → Names & categories (see prefs.js).
 const noLabels = () => Object.fromEntries(LABEL_FIELDS.map(f => [f, '']));
@@ -627,11 +627,14 @@ const AUDIENCE_CLASS = { Adults: ' aud-adults', 'Kids & family': ' aud-kids' };
 // The chosen one always stays tappable, so it can be switched off.
 const chipOff = (n, active) => (n || active ? '' : ' disabled title="Nothing matches together with your other choices"');
 
-// The filter buttons under the menus. Film & TV: Type / Style / Audience. Music and the other
-// categories: their genres. Then the category's own choices (Version, Binding…) and the
-// "Box sets & series" button. All has only that last one: each category's buttons are in its own tab,
-// and how many each category has is on its tab. Only what your items have gets a button.
-function renderLabelFilters(viewItems) {
+// On All: every category you have, with how many items it has here (0 when none). A tap opens it.
+const catChips = perCat => `<div class="chip-group" role="group" aria-label="Categories">${prefs.cats.map(c =>
+  `<button type="button" class="chip" data-cat="${esc(c.id)}"><span aria-hidden="true">${esc(c.icon)}</span> ${esc(c.name)} <span class="count">${perCat.get(c.id) || 0}</span></button>`).join('')}</div>`;
+
+// The buttons under the menus. All: your categories with their counts. Film & TV: Type / Style /
+// Audience. Music and the other categories: their genres. Then the category's own choices (Version,
+// Binding…) and the "Box sets & series" button. Only what your items have gets a filter button.
+function renderLabelFilters(viewItems, perCat) {
   const all = state.category === 'All';
   const cat = all ? null : catOf(state.category);
   const film = !all && isFilm(state.category);
@@ -667,7 +670,7 @@ function renderLabelFilters(viewItems) {
     else if (!misses) for (let n = 0; n < R; n++) add(n, vals[n]);
   }
 
-  let html = facets.map((f, n) => {
+  let html = (all ? catChips(perCat) : '') + facets.map((f, n) => {
     // Your choices in your order, then any value an item has that isn't in the list (so nothing is unreachable).
     const values = f.options.map(o => o.value);
     values.push(...[...present[n]].filter(v => !values.includes(v)).sort(cmp));
@@ -686,7 +689,8 @@ function renderLabelFilters(viewItems) {
   } else state.inSet = false;
 
   const box = $('#labelFilters');
-  box.setAttribute('aria-label', all ? 'Filters' : `${catLabel(state.category)} filters`);
+  box.setAttribute('aria-label', all ? 'Categories and filters' : `${catLabel(state.category)} filters`);
+  box.classList.toggle('wrap', all); // on All the categories wrap, so you see them all at once
   box.hidden = !html;
   box.innerHTML = html;
 }
@@ -813,7 +817,7 @@ function render() {
   genreMenu.innerHTML = genres.length
     ? `<option value="">${narrow ? 'Genres' : 'All genres'}</option>` + genres.map(g => `<option${g === state.genre ? ' selected' : ''}>${esc(g)}</option>`).join('')
     : `<option value="">${narrow ? 'Genres' : 'No genres yet'}</option>`;
-  renderLabelFilters(viewItems);
+  renderLabelFilters(viewItems, perCat);
 
   const list = filtered();
   // Box sets: one heading per set. Sorted by genre: one heading per genre.
@@ -2229,6 +2233,16 @@ function toResults() {
   if (window.scrollY > $('#controlsTop').offsetTop) window.scrollTo({ top: 0 });
 }
 
+// Open a category (from its tab, or its button on All), bringing its tab into sight on a narrow screen.
+function openCategory(id) {
+  if (id !== state.category) state.choices = {}; // each category has choices of its own
+  state.category = id; render(); toResults();
+  const t = $('#tabs'), b = t.querySelector('button.active'); if (!b) return;
+  const tr = t.getBoundingClientRect(), br = b.getBoundingClientRect(), pad = 16;
+  const by = br.left < tr.left + pad ? br.left - tr.left - pad : br.right > tr.right - pad ? br.right - tr.right + pad : 0;
+  if (by) t.scrollBy({ left: by, behavior: matchMedia('(prefers-reduced-motion: reduce)').matches ? 'auto' : 'smooth' });
+}
+
 // ---------- wiring ----------
 function wire() {
   wireScrollPanel();
@@ -2240,9 +2254,7 @@ function wire() {
     state.view = b.dataset.view; render(); toResults();
   });
   $('#tabs').addEventListener('click', e => {
-    const b = e.target.closest('button'); if (!b) return;
-    if (b.dataset.cat !== state.category) state.choices = {}; // each category has choices of its own
-    state.category = b.dataset.cat; render(); toResults();
+    const b = e.target.closest('button'); if (b) openCategory(b.dataset.cat);
   });
   // Wait for a short pause in typing before redrawing, so typing stays smooth on phones.
   let searchTimer;
@@ -2256,6 +2268,7 @@ function wire() {
   $('#genreFillBtn').addEventListener('click', fillGenres);
   $('#labelFilters').addEventListener('click', e => {
     const c = e.target.closest('.chip'); if (!c) return;
+    if (c.dataset.cat) return openCategory(c.dataset.cat);
     if (c.dataset.toggle === 'inSet') { state.inSet = !state.inSet; render(); return toResults(); }
     // Tapping the chosen button again switches it off.
     const { facet, key, value } = c.dataset;

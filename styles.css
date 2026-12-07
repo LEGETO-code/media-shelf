@@ -343,6 +343,9 @@ details.more > .field, details.more > .two-col, details.more > .btn { margin-top
 .label-filters::-webkit-scrollbar { display: none; }
 .chip-group { display: flex; gap: 6px; flex-shrink: 0; }
 .chip-group + .chip-group { padding-left: 8px; border-left: 1px solid var(--line); }
+/* All: the categories wrap onto more lines, so they're all in sight at once. */
+.label-filters.wrap { flex-wrap: wrap; gap: 6px; overflow-x: visible; }
+.label-filters.wrap .chip-group { display: contents; }
 .chip {
   border: 1px solid var(--line); background: var(--surface); border-radius: 99px;
   padding: 5px 11px; font-size: 13px; font-weight: 500; white-space: nowrap; color: var(--text);
