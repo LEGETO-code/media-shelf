@@ -21,6 +21,7 @@ A free app for cataloguing your physical media (DVD, Blu-ray, 4K UHD, VHS, Laser
 - **Version 2.8:** made for **big collections**: the list shows the first cards straight away and adds more as you scroll, so opening, scrolling, searching and sorting stay quick even with tens of thousands of items.
 - **Version 2.9:** Settings → **Missing pictures** goes through the items that have no picture, one at a time, and shows the covers found online: tap the right one, or skip. Nothing is saved without your tap.
 - **Version 2.10:** made for **big collections of pictures**: pictures are kept on the device as image files and only read when shown, so tens of thousands of photos and covers don't fill the memory. Covers are prepared for "Do I already have it?" in the background without slowing the app, and a scan compares in two steps, so it stays quick with tens of thousands of pictures. A very big backup is saved as several files (part 1, part 2, …); choose them all together under **Import backup**. Any backup is read a piece at a time, so even gigabytes of photos can be restored.
+- **Version 2.11:** **Export spreadsheet** makes a real Excel file: a tab with everything, one for each list (My shelf, Want list, Lent to friends) and one for each category, each with a filter button on every column heading, so you can sort and narrow it down in Excel like in the app. Headings stay in place as you scroll, dates and prices are real dates and numbers, and columns you never use are left out.
 - Costs nothing. It uses GitHub Pages (free hosting) and Supabase's free plan (sync), with no card, no trial and no subscription.
 
 ## Files
@@ -38,6 +39,7 @@ A free app for cataloguing your physical media (DVD, Blu-ray, 4K UHD, VHS, Laser
 | `match.js`, `fingerprint-worker.js`, `jsfeat.min.js` | Recognises covers from photos (works offline, prepared in the background) |
 | `editor.js` | Crop, rotate and brighten a photo before saving |
 | `prefs.js`, `customize.js` | Your names for the tabs, categories and choices |
+| `xlsx.js` | Makes the Excel spreadsheet (no extra library, works offline) |
 | `tesseract*`, `worker.min.js`, `eng.traineddata.gz` | Reads text on covers (works offline after first use) |
 
 ## Setup (one time, about 15 minutes)

@@ -7,8 +7,9 @@ import { extractFeatures, featuresUpToDate, findMatches, STRONG, FEATURE_VERSION
 import { isBlob, isDataURL, picSig, picURL, itemAsText } from './pics.js';
 import { resolvePrefs, LABEL_FIELDS, VIEW_NAMES } from './prefs.js';
 import { openCustomize } from './customize.js';
+import { makeXlsx, sheetDate } from './xlsx.js';
 
-const APP_VERSION = '2.10.0';
+const APP_VERSION = '2.11.0';
 // Film & TV labels (Type, Style, Audience) plus the box set. Each is optional; tap a selected choice again to clear it.
 // Their names and choices can be changed in Settings → Names & categories (see prefs.js).
 const FILM_FIELDS = [...LABEL_FIELDS, 'collection'];
@@ -1724,25 +1725,71 @@ async function exportBackup() {
   await save(true);
 }
 
-async function exportCSV() {
-  const cols = [
-    ['Title', i => i.title], ['Artist / Director / Author', i => i.creator], ['Category', i => catLabel(i.category)], ['Format', i => i.format],
-    ...LABEL_FIELDS.map(f => [prefs.labels[f].name, i => i[f] && optLabel(f, i[f])]), ['Collection', i => i.collection],
-    ['Genre', i => i.genre], ['Genre detail', i => i.subgenre],
-    ['Year', i => i.year], ['Status', i => (i.status === 'wishlist' ? 'Wishlist' : 'Owned')], ['Barcode', i => i.barcode],
-    ['Edition', i => i.edition], ['Condition', i => i.condition], ['Price paid', i => i.price], ['Date bought', i => i.purchase_date],
-    ['Where kept', i => i.location], ['Lent to', i => i.loaned_to], ['Lent since', i => i.loaned_date], ['Notes', i => i.notes],
-    ['Added', i => (i.created_at || '').slice(0, 10)],
-  ];
-  const cell = (v, header) => {
-    let s = String(v ?? '');
-    if (header === 'Barcode' && /^\d+$/.test(s)) return `="${s}"`; // keep leading zeros in Excel
-    if (/^[=+\-@]/.test(s)) s = "'" + s; // never let a cell act as a formula
-    return `"${s.replace(/"/g, '""')}"`;
-  };
-  const rows = live().sort((a, b) => byKey(a.title, b.title));
-  const csv = [cols.map(c => cell(c[0])).join(','), ...rows.map(i => cols.map(([h, f]) => cell(f(i), h)).join(','))].join('\r\n');
-  await saveFile(new Blob(['﻿' + csv], { type: 'text/csv' }), `media-shelf-${today()}.csv`, 'Media Shelf spreadsheet');
+// The collection as an Excel file: a tab with everything, one for each of your lists (My shelf, Want
+// list, Lent to friends) and one for each category, each with a filter button on every column heading,
+// so it can be sorted and narrowed down in Excel much like in the app. Columns nobody uses are left out.
+async function exportSpreadsheet() {
+  // A–Z like the app (each title's sort text worked out once).
+  const items = live().map(i => [orderKeyOf(i.title), i]).sort((a, b) => plain(a[0], b[0])).map(x => x[1]);
+  const busy = items.length > 3000;
+  if (busy) toast('Making the spreadsheet…', 600000);
+  try {
+    const amount = v => {
+      const m = /^\s*[£$€]?\s*(\d+(?:[.,]\d{1,2})?)\s*[£$€]?\s*$/.exec(String(v ?? ''));
+      return m ? Number(m[1].replace(',', '.')) : v;
+    };
+    const yearOf = v => (/^\d{1,4}$/.test(String(v ?? '').trim()) ? Number(v) : v);
+    const dateOf = v => sheetDate(v) ?? v;
+    const all = [
+      { name: 'Title', get: i => i.title, max: 60 },
+      { name: 'Artist / Director / Author', get: i => i.creator, max: 40 },
+      { name: 'Category', get: i => catLabel(i.category) },
+      { name: 'Format', get: i => i.format },
+      ...LABEL_FIELDS.map(f => ({ name: prefs.labels[f].name, get: i => i[f] && optLabel(f, i[f]) })),
+      { name: 'Box set / collection', get: i => i.collection, max: 40 },
+      { name: 'Genre', get: i => i.genre }, { name: 'Genre detail', get: i => i.subgenre, max: 30 },
+      { name: 'Year', get: i => yearOf(i.year) },
+      { name: 'Status', get: i => (i.status === 'wishlist' ? prefs.views.wishlist : prefs.views.owned) },
+      { name: 'Barcode', get: i => (i.barcode == null ? '' : String(i.barcode)), text: true },
+      { name: 'Edition', get: i => i.edition, max: 30 }, { name: 'Condition', get: i => i.condition },
+      { name: 'Price paid', get: i => amount(i.price), style: 'money' },
+      { name: 'Date bought', get: i => dateOf(i.purchase_date), style: 'date' },
+      { name: 'Where kept', get: i => i.location, max: 30 },
+      { name: 'Lent to', get: i => (owned(i) ? i.loaned_to : '') },
+      { name: 'Lent since', get: i => (owned(i) && i.loaned_to ? dateOf(i.loaned_date) : ''), style: 'date' },
+      { name: 'Notes', get: i => i.notes, max: 60 },
+      { name: 'Added', get: i => sheetDate(i.created_at), style: 'date' },
+    ];
+    // Each item's row is worked out once (a few thousand at a time) and shared by the tabs it is on.
+    const filled = all.map(() => false);
+    const rows = [];
+    for (let k = 0; k < items.length; k++) {
+      const row = all.map((c, n) => { const v = c.get(items[k]); if (v != null && v !== '') filled[n] = true; return v; });
+      rows.push(row);
+      if (k % 3000 === 2999) await new Promise(r => setTimeout(r));
+    }
+    const keep = all.map((c, n) => n === 0 || filled[n]);
+    const columns = all.filter((c, n) => keep[n]);
+    const tabs = [
+      { name: 'All items', test: () => true },
+      { name: prefs.views.owned, test: owned },
+      { name: prefs.views.wishlist, test: i => i.status === 'wishlist' },
+      { name: prefs.views.loaned, test: i => owned(i) && !!i.loaned_to },
+      ...prefs.cats.map(c => ({ name: c.name, test: i => i.category === c.id })),
+    ].map(t => ({ ...t, rows: [] }));
+    for (let k = 0; k < items.length; k++) {
+      const row = rows[k].filter((v, n) => keep[n]);
+      for (const t of tabs) if (t.test(items[k])) t.rows.push(row);
+      if (k % 3000 === 2999) await new Promise(r => setTimeout(r));
+    }
+    const sheets = tabs.filter((t, k) => k === 0 || t.rows.length);
+    const file = await makeXlsx(columns, sheets);
+    if (busy) $('#toast').hidden = true;
+    await saveFile(file, `media-shelf-${today()}.xlsx`, 'Media Shelf spreadsheet');
+  } catch (err) {
+    console.warn('Spreadsheet', err);
+    toast("The spreadsheet couldn't be made. Please try again.");
+  }
 }
 
 /**
@@ -2068,7 +2115,7 @@ function wire() {
     await load(); refreshSettings();
   });
   $('#exportBtn').addEventListener('click', exportBackup);
-  $('#csvBtn').addEventListener('click', exportCSV);
+  $('#csvBtn').addEventListener('click', exportSpreadsheet);
   $('#importFile').addEventListener('change', importBackup);
 
   window.addEventListener('online', () => scheduleSync(500));
