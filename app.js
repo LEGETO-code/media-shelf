@@ -9,7 +9,7 @@ import { resolvePrefs, LABEL_FIELDS, VIEW_NAMES } from './prefs.js';
 import { openCustomize } from './customize.js';
 import { makeXlsx, sheetDate, colName, fitWidths } from './xlsx.js';
 
-const APP_VERSION = '2.14.2';
+const APP_VERSION = '2.14.3';
 // Film & TV labels (Type, Style, Audience). Each is optional; tap a selected choice again to clear it.
 // Their names and choices can be changed in Settings → Names & categories (see prefs.js).
 const noLabels = () => Object.fromEntries(LABEL_FIELDS.map(f => [f, '']));
@@ -796,7 +796,8 @@ function render() {
   });
   document.querySelectorAll('#tabs button').forEach(b => {
     const cat = b.dataset.cat;
-    b.querySelector('.count').textContent = (cat === 'All' ? viewItems.length : perCat.get(cat)) || '';
+    // An empty category says 0, so every category's count is there to read.
+    b.querySelector('.count').textContent = (cat === 'All' ? viewItems.length : perCat.get(cat)) || 0;
     b.classList.toggle('active', cat === state.category);
   });
   const formats = [...formatSet].sort(cmp);
