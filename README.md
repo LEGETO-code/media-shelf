@@ -22,6 +22,7 @@ A free app for cataloguing your physical media (DVD, Blu-ray, 4K UHD, VHS, Laser
 - **Version 2.9:** Settings → **Missing pictures** goes through the items that have no picture, one at a time, and shows the covers found online: tap the right one, or skip. Nothing is saved without your tap.
 - **Version 2.10:** made for **big collections of pictures**: pictures are kept on the device as image files and only read when shown, so tens of thousands of photos and covers don't fill the memory. Covers are prepared for "Do I already have it?" in the background without slowing the app, and a scan compares in two steps, so it stays quick with tens of thousands of pictures. A very big backup is saved as several files (part 1, part 2, …); choose them all together under **Import backup**. Any backup is read a piece at a time, so even gigabytes of photos can be restored.
 - **Version 2.11:** **Export spreadsheet** makes a real Excel file: a tab with everything, one for each list (My shelf, Want list, Lent to friends) and one for each category, each with a filter button on every column heading, so you can narrow it down in Excel like in the app. It comes in the order the app is sorted in, and a **Sort:** column for each of the app's sorts (Title A–Z, Recently added, Year, …) puts a tab back in exactly that order (Smallest to Largest). Headings stay in place as you scroll, dates and prices are real dates and numbers (prices keep their £, $ or €), and columns you never use are left out.
+- **Version 2.12:** the spreadsheet's first tab, **Media Shelf**, works like the app: the same menus along the top (Collection / Wishlist / Lent out, the categories, format, genre, sort, search, and the Film & TV Type, Style, Audience and box sets), and the list underneath changes with whatever you choose, in exactly the app's order. It needs Excel 2021 or newer, Microsoft 365, Excel on a phone or the web, or Google Sheets; the **All items** tab (filter buttons and Sort columns) works anywhere.
 - Costs nothing. It uses GitHub Pages (free hosting) and Supabase's free plan (sync), with no card, no trial and no subscription.
 
 ## Files
@@ -39,7 +40,7 @@ A free app for cataloguing your physical media (DVD, Blu-ray, 4K UHD, VHS, Laser
 | `match.js`, `fingerprint-worker.js`, `jsfeat.min.js` | Recognises covers from photos (works offline, prepared in the background) |
 | `editor.js` | Crop, rotate and brighten a photo before saving |
 | `prefs.js`, `customize.js` | Your names for the tabs, categories and choices |
-| `xlsx.js` | Makes the Excel spreadsheet (no extra library, works offline) |
+| `xlsx.js` | Makes the Excel spreadsheet, menus and formulas included (no extra library, works offline) |
 | `tesseract*`, `worker.min.js`, `eng.traineddata.gz` | Reads text on covers (works offline after first use) |
 
 ## Setup (one time, about 15 minutes)

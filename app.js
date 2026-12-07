@@ -7,9 +7,9 @@ import { extractFeatures, featuresUpToDate, findMatches, STRONG, FEATURE_VERSION
 import { isBlob, isDataURL, picSig, picURL, itemAsText } from './pics.js';
 import { resolvePrefs, LABEL_FIELDS, VIEW_NAMES } from './prefs.js';
 import { openCustomize } from './customize.js';
-import { makeXlsx, sheetDate } from './xlsx.js';
+import { makeXlsx, sheetDate, colName, fitWidths } from './xlsx.js';
 
-const APP_VERSION = '2.11.1';
+const APP_VERSION = '2.12.0';
 // Film & TV labels (Type, Style, Audience) plus the box set. Each is optional; tap a selected choice again to clear it.
 // Their names and choices can be changed in Settings → Names & categories (see prefs.js).
 const FILM_FIELDS = [...LABEL_FIELDS, 'collection'];
@@ -1730,16 +1730,18 @@ async function exportBackup() {
   await save(true);
 }
 
-// The collection as an Excel file: a tab with everything, one for each of your lists (My shelf, Want
-// list, Lent to friends) and one for each category, each with a filter button on every column heading,
-// so it can be narrowed down in Excel like in the app. Columns nobody uses are left out.
-// The rows come in the order the app is sorted in, and a "Sort:" column for each of the app's orders
-// (the Sort menu, and box sets) numbers them 1, 2, 3… in that order: sort one of those Smallest to
-// Largest and the tab is in exactly the app's order, which Excel's own A–Z can't always give.
+// The collection as an Excel file. Its first tab, "Media Shelf", works like the app: the same menus along
+// the top (Collection / Wishlist / Lent out, the categories, format, genre, sort, search, the Film & TV
+// labels and box sets) and the list they give underneath, in exactly the app's order. A formula does that
+// (FILTER and SORT, in Excel 2021 and later, Microsoft 365, Excel on the web and phones, and Google Sheets);
+// the list as the app shows it now is saved with it, so it shows even before anything is worked out.
+// The "All items" tab holds everything it reads from: a filter button on every column heading, and a
+// "Sort:" column for each of the app's orders (1, 2, 3… in that order), which Excel's own A–Z can't always give.
 async function exportSpreadsheet() {
   const base = live();
   const items = inOrder(base, state.sort);
-  const busy = items.length > 3000;
+  const N = items.length;
+  const busy = N > 3000;
   if (busy) toast('Making the spreadsheet…', 600000);
   // A moment for the page when it has been busy for a while (scheduler.yield, unlike a timer, is not slowed
   // to a second when the app is in the background).
@@ -1764,79 +1766,165 @@ async function exportSpreadsheet() {
     const yearOf = v => (/^\d{1,4}$/.test(String(v ?? '').trim()) ? Number(v) : v);
     const dateOf = v => sheetDate(v) ?? v;
     const all = [
-      { name: 'Title', get: i => i.title, max: 60 },
-      { name: 'Artist / Director / Author', get: i => i.creator, max: 40 },
-      { name: 'Category', get: i => catLabel(i.category) },
-      { name: 'Format', get: i => i.format },
-      ...LABEL_FIELDS.map(f => ({ name: prefs.labels[f].name, get: i => i[f] && optLabel(f, i[f]) })),
-      { name: 'Box set / collection', get: i => i.collection, max: 40 },
-      { name: 'Genre', get: i => i.genre }, { name: 'Genre detail', get: i => i.subgenre, max: 30 },
-      { name: 'Year', get: i => yearOf(i.year) },
-      { name: 'Status', get: i => (i.status === 'wishlist' ? 'Wishlist' : 'Own') },
-      { name: 'Barcode', get: i => (i.barcode == null ? '' : String(i.barcode)), text: true },
-      { name: 'Edition', get: i => i.edition, max: 30 }, { name: 'Condition', get: i => i.condition },
-      { name: 'Price paid', get: i => amount(i.price), style: 'money', currency },
-      { name: 'Date bought', get: i => dateOf(i.purchase_date), style: 'date' },
-      { name: 'Where kept', get: i => i.location, max: 30 },
-      { name: 'Lent to', get: i => (owned(i) ? i.loaned_to : '') },
-      { name: 'Lent since', get: i => (owned(i) && i.loaned_to ? dateOf(i.loaned_date) : ''), style: 'date' },
-      { name: 'Notes', get: i => i.notes, max: 60 },
-      { name: 'Added', get: i => sheetDate(i.created_at), style: 'date' },
+      { key: 'title', name: 'Title', get: i => i.title, max: 60 },
+      { key: 'creator', name: 'Artist / Director / Author', get: i => i.creator, max: 40 },
+      { key: 'category', name: 'Category', get: i => catLabel(i.category) },
+      { key: 'format', name: 'Format', get: i => i.format },
+      ...LABEL_FIELDS.map(f => ({ key: f, name: prefs.labels[f].name, get: i => i[f] && optLabel(f, i[f]) })),
+      { key: 'collection', name: 'Box set / collection', get: i => i.collection, max: 40 },
+      { key: 'genre', name: 'Genre', get: i => i.genre }, { key: 'subgenre', name: 'Genre detail', get: i => i.subgenre, max: 30 },
+      { key: 'year', name: 'Year', get: i => yearOf(i.year) },
+      { key: 'status', name: 'Status', get: i => (i.status === 'wishlist' ? 'Wishlist' : 'Own') },
+      { key: 'barcode', name: 'Barcode', get: i => (i.barcode == null ? '' : String(i.barcode)), text: true },
+      { key: 'edition', name: 'Edition', get: i => i.edition, max: 30 }, { key: 'condition', name: 'Condition', get: i => i.condition },
+      { key: 'price', name: 'Price paid', get: i => amount(i.price), style: 'money' },
+      { key: 'bought', name: 'Date bought', get: i => dateOf(i.purchase_date), style: 'date' },
+      { key: 'location', name: 'Where kept', get: i => i.location, max: 30 },
+      { key: 'lentTo', name: 'Lent to', get: i => (owned(i) ? i.loaned_to : '') },
+      { key: 'lentSince', name: 'Lent since', get: i => (owned(i) && i.loaned_to ? dateOf(i.loaned_date) : ''), style: 'date' },
+      { key: 'notes', name: 'Notes', get: i => i.notes, max: 60 },
+      { key: 'added', name: 'Added', get: i => sheetDate(i.created_at), style: 'date' },
     ];
-    // Each item's row is worked out once (a few thousand at a time) and shared by the tabs it is on.
+    // Each item's row is worked out once (a few hundred at a time); columns nobody uses are left out.
     const filled = all.map(() => false);
     const full = [];
-    for (let k = 0; k < items.length; k++) {
+    for (let k = 0; k < N; k++) {
       full.push(all.map((c, n) => { const v = c.get(items[k]); if (v != null && v !== '') filled[n] = true; return v; }));
       if (k % 500 === 499) await breath();
     }
     const keep = all.map((c, n) => n === 0 || filled[n]);
+    const cols = all.filter((c, n) => keep[n]);
     const rows = [];
-    for (let k = 0; k < items.length; k++) {
+    for (let k = 0; k < N; k++) {
       rows.push(full[k].filter((v, n) => keep[n]));
       full[k] = null;
       if (k % 500 === 499) await breath();
     }
 
-    // The app's orders, named as in its Sort menu (an order on a field nobody fills in is left out).
+    // The app's orders, named as in its Sort menu (an order on a field nobody fills in is left out), and
+    // where each item comes in each of them.
     const used = f => base.some(i => i[f]);
     const orders = [...$('#sort').options]
       .filter(o => !['creator', 'year', 'format', 'genre'].includes(o.value) || used(o.value))
-      .map(o => ({ name: `Sort: ${o.textContent}`, sort: o.value }));
-    if (used('collection')) orders.push({ name: 'Sort: Box sets & collections', inSet: true });
-
-    const tabs = [
-      { name: 'All items', test: () => true },
-      { name: prefs.views.owned, test: owned },
-      { name: prefs.views.wishlist, test: i => i.status === 'wishlist' },
-      { name: prefs.views.loaned, test: i => owned(i) && !!i.loaned_to },
-      ...prefs.cats.map(c => ({ name: c.name, test: i => i.category === c.id })),
-    ].map(t => ({ ...t, idx: [], at: new Int32Array(items.length).fill(-1) }));
-    for (let k = 0; k < items.length; k++) {
-      for (const t of tabs) if (t.test(items[k])) { t.at[k] = t.idx.length; t.idx.push(k); }
-      if (k % 500 === 499) await breath();
-    }
-    // Number each tab's rows 1, 2, 3… in each order.
+      .map(o => ({ name: o.textContent, sort: o.value }));
+    const sorts = orders.length; // the Sort menu; box sets are their own choice
+    if (used('collection')) orders.push({ name: 'Box sets & collections', inSet: true });
     const where = new Map(items.map((i, k) => [i, k]));
-    for (const t of tabs) t.ranks = orders.map(() => new Int32Array(t.idx.length));
-    for (let o = 0; o < orders.length; o++) {
+    const ranks = [];
+    for (const o of orders) {
       await breath();
-      const seq = orders[o].sort === state.sort ? items : inOrder(base, orders[o].sort, orders[o].inSet);
-      await breath();
-      const next = tabs.map(() => 0);
-      for (let s = 0; s < seq.length; s++) {
-        const k = where.get(seq[s]);
-        for (let n = 0; n < tabs.length; n++) { const r = tabs[n].at[k]; if (r >= 0) tabs[n].ranks[o][r] = ++next[n]; }
-        if (s % 1000 === 999) await breath();
-      }
+      const seq = !o.inSet && o.sort === state.sort ? items : inOrder(base, o.sort, o.inSet);
+      const rank = new Int32Array(N);
+      for (let s = 0; s < N; s++) rank[where.get(seq[s])] = s + 1;
+      ranks.push(rank);
     }
-    const columns = [...all.filter((c, n) => keep[n]), ...orders.map(o => ({ name: o.name, look: 'sort' }))];
-    const sheets = tabs.filter((t, n) => n === 0 || t.idx.length).map(t => ({
-      name: t.name,
-      count: t.idx.length,
-      row: r => rows[t.idx[r]].concat(Array.from(t.ranks, a => a[r])),
-    }));
-    const file = await makeXlsx(columns, sheets);
+    // What search looks through, as the app does (accents, punctuation and spaces left out).
+    const found = [];
+    for (let k = 0; k < N; k++) { found.push(searchText(items[k]).compact); if (k % 500 === 499) await breath(); }
+
+    // ---- "All items": everything, with a filter button on each heading. ----
+    const columns = [
+      ...cols,
+      ...orders.map(o => ({ name: `Sort: ${o.name}`, look: 'sort' })),
+      { name: 'Search text', hidden: true, max: 12 },
+    ];
+    const dataRow = k => rows[k].concat(Array.from(ranks, a => a[k]), found[k]);
+    const widths = await fitWidths(columns, N, dataRow);
+    const sheets = [{ name: 'All items', columns, count: N, row: dataRow, widths }];
+
+    // ---- "Media Shelf": the app's menus, and the list they give. ----
+    if (N) {
+      const L = colName, end = N + 1;
+      const range = (a, b = a) => `'All items'!$${L(a)}$2:$${L(b)}$${end}`;
+      const at = key => cols.findIndex(c => c.key === key);
+      const ref = key => (at(key) < 0 ? null : range(at(key)));
+      const q = s => `"${String(s).replace(/"/g, '""')}"`;
+      const distinct = key => {
+        const n = at(key), seen = new Map();
+        for (const r of rows) { const v = r[n]; if (v != null && v !== '' && !seen.has(String(v).toLowerCase())) seen.set(String(v).toLowerCase(), String(v)); }
+        return [...seen.values()].sort(byKey);
+      };
+      const views = prefs.views, EVERY = 'Everything', ALL = 'All', ONLY_SETS = 'Only box sets', ALL_SETS = 'Show all';
+      const status = ref('status'), lentTo = ref('lentTo');
+      const controls = [{
+        label: 'Show', options: [views.owned, views.wishlist, views.loaned, EVERY], value: views.owned,
+        test: c => `((${c}=${q(EVERY)})+(${c}=${q(views.owned)})*(${status}="Own")+(${c}=${q(views.wishlist)})*(${status}="Wishlist")` +
+          `${lentTo ? `+(${c}=${q(views.loaned)})*(${status}="Own")*(${lentTo}<>"")` : ''})`,
+      }, {
+        label: 'Category', options: [ALL, ...prefs.cats.map(c => c.name)], value: ALL,
+        test: c => `((${c}=${q(ALL)})+(${ref('category')}=${c}))`,
+      }];
+      for (const [key, label, none] of [['format', 'Format', 'All formats'], ['genre', 'Genre', 'All genres']]) {
+        if (ref(key)) controls.push({ label, options: [none, ...distinct(key)], value: none, test: c => `((${c}=${q(none)})+(${ref(key)}=${c}))` });
+      }
+      const sortNames = orders.slice(0, sorts).map(o => o.name);
+      const first = Math.max(0, orders.findIndex(o => !o.inSet && o.sort === state.sort));
+      controls.push({ label: 'Sort by', options: sortNames, value: sortNames[first], sort: true });
+      // Search: what's typed, without spaces and punctuation, found anywhere in an item's search text.
+      let typed = 'SEARCHED';
+      for (const ch of [' ', '-', "'", '.', ',', ':', ';', '!', '?', '*', '~', '(', ')', '/']) typed = `SUBSTITUTE(${typed},${q(ch)},"")`;
+      const searchRange = range(columns.length - 1);
+      controls.push({ label: 'Search', value: '', search: true,
+        test: c => `((TRIM(${c})="")+ISNUMBER(SEARCH(${typed.replace('SEARCHED', `SUBSTITUTE(${c},"&","and")`)},${searchRange})))` });
+      for (const f of LABEL_FIELDS) {
+        if (!ref(f)) continue;
+        const order = prefs.labels[f].options.map(o => o.label);
+        const place = v => (order.indexOf(v) < 0 ? order.length : order.indexOf(v));
+        const options = distinct(f).sort((a, b) => place(a) - place(b));
+        controls.push({ label: prefs.labels[f].name, options: [ALL, ...options], value: ALL, test: c => `((${c}=${q(ALL)})+(${ref(f)}=${c}))` });
+      }
+      if (ref('collection')) controls.push({ label: 'Box sets & collections', options: [ALL_SETS, ONLY_SETS], value: ALL_SETS, box: true,
+        test: c => `((${c}<>${q(ONLY_SETS)})+(${ref('collection')}<>""))` });
+      controls.forEach((c, n) => { c.cell = `$${L(n)}$3`; c.list = `Lists!$${L(n)}$1:$${L(n)}$${c.options?.length || 1}`; });
+      const box = controls.find(c => c.box), sortBy = controls.find(c => c.sort);
+      const keys = `${cols.length}+${box ? `IF(${box.cell}=${q(ONLY_SETS)},${orders.length},` : ''}MATCH(${sortBy.cell},${sortBy.list},0)${box ? ')' : ''}`;
+      const data = range(0, columns.length - 1);
+      const formula = `IFERROR(_xlfn._xlws.SORT(_xlfn._xlws.FILTER(IF(${data}="","",${data}),` +
+        `${controls.filter(c => c.test).map(c => c.test(c.cell)).join('*')}),${keys},1),"Nothing to show")`;
+
+      // The list as the app's Collection shows it now (in the chosen order), saved with the formula.
+      const shown = [];
+      for (let k = 0; k < N; k++) if (owned(items[k])) shown.push(k);
+      const firstRank = ranks[first];
+      shown.sort((a, b) => firstRank[a] - firstRank[b]);
+      const HEAD = 5, M = shown.length, lastCol = L(columns.length - 1);
+      const countF = `IF($A$${HEAD + 1}="Nothing to show","0 items",COUNTA($A$${HEAD + 1}:$A$${HEAD + N})&IF(COUNTA($A$${HEAD + 1}:$A$${HEAD + N})=1," item"," items"))`;
+      const hidden = n => n >= cols.length;
+      const page = [
+        [{ v: 'Media Shelf', look: 'title' }, { f: countF, v: `${M} ${M === 1 ? 'item' : 'items'}`, look: 'bold' }],
+        controls.map(c => ({ v: c.label, look: 'label' })),
+        controls.map(c => ({ v: c.value, look: c.search ? 'input' : 'choice' })),
+        [{ v: "Choose in the blue boxes (click one, then its ▼ arrow), or type in Search: the list below follows, like in the app. If Excel shows 'Enable Editing' at the top, click it first.", look: 'hint' }],
+        columns.map((c, n) => (hidden(n) ? null : { v: c.name, look: 'heading' })),
+      ];
+      const pageRow = r => {
+        if (r < HEAD) return page[r];
+        const k = shown[r - HEAD], values = dataRow(k);
+        const out = values.map((v, n) => (hidden(n) || v == null || v === '' ? null : { v, calc: true }));
+        if (r === HEAD) out[0] = { v: values[0], f: formula, spill: `A${HEAD + 1}:${lastCol}${HEAD + M}`, calc: true };
+        return out;
+      };
+      const pageCols = columns.map((c, n) => ({
+        width: n < controls.length ? Math.max(widths[n], Math.min(28, 3 + Math.max(c.name.length, ...(controls[n].options || ['']).map(o => String(o).length)))) : widths[n],
+        style: c.look === 'sort' ? null : c.style,
+        hidden: hidden(n),
+      }));
+      const longest = Math.max(...controls.map(c => c.options?.length || 1));
+      sheets.unshift({
+        name: 'Media Shelf', page: true, cols: pageCols,
+        count: HEAD + Math.max(M, 1),
+        row: M ? pageRow : r => (r < HEAD ? page[r] : [{ v: 'Nothing to show', f: formula, spill: `A${HEAD + 1}:A${HEAD + 1}`, calc: true }]),
+        looks: pageCols.map(c => c.style || 'plain'), // the values saved with the formula look like the rest
+        freeze: { rows: HEAD, cols: 1 }, heights: { 1: 24, 3: 20 },
+        lists: controls.filter(c => c.options).map(c => ({ ref: c.cell.replace(/\$/g, ''), source: c.list })),
+      });
+      // The choices for each menu, on a hidden tab.
+      sheets.push({
+        name: 'Lists', page: true, hidden: true, cols: controls.map(() => ({ width: 20 })), count: longest,
+        row: r => controls.map(c => c.options?.[r] ?? null),
+      });
+    }
+    const file = await makeXlsx(sheets, { currency });
     if (busy) $('#toast').hidden = true;
     await saveFile(file, `media-shelf-${today()}.xlsx`, 'Media Shelf spreadsheet');
   } catch (err) {
