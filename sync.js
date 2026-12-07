@@ -12,7 +12,7 @@ const PUSH_BATCH = 3; // items can carry several photos, so keep uploads small
 const FIELDS = ['id', 'title', 'creator', 'year', 'category', 'format', 'photo', 'notes', 'created_at', 'updated_at', 'deleted'];
 // Everything else lives in one flexible "extra" column, so new fields never need a database change.
 export const EXTRA_FIELDS = ['status', 'barcode', 'edition', 'condition', 'price', 'purchase_date', 'location',
-  'loaned_to', 'loaned_date', 'cover', 'media_type', 'style', 'audience', 'collection', 'genre', 'subgenre'];
+  'loaned_to', 'loaned_date', 'cover', 'media_type', 'style', 'audience', 'collection', 'genre', 'subgenre', 'choices'];
 
 let listeners = [];
 export function onStatus(fn) { listeners.push(fn); }

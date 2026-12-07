@@ -9,10 +9,9 @@ import { resolvePrefs, LABEL_FIELDS, VIEW_NAMES } from './prefs.js';
 import { openCustomize } from './customize.js';
 import { makeXlsx, sheetDate, colName, fitWidths } from './xlsx.js';
 
-const APP_VERSION = '2.13.0';
-// Film & TV labels (Type, Style, Audience) plus the box set. Each is optional; tap a selected choice again to clear it.
+const APP_VERSION = '2.14.0';
+// Film & TV labels (Type, Style, Audience). Each is optional; tap a selected choice again to clear it.
 // Their names and choices can be changed in Settings → Names & categories (see prefs.js).
-const FILM_FIELDS = [...LABEL_FIELDS, 'collection'];
 const noLabels = () => Object.fromEntries(LABEL_FIELDS.map(f => [f, '']));
 // Music (and audiobooks): a main genre for the filter chips, plus a finer style shown on the card.
 const GENRES = ['Pop', 'Rock & Indie', 'Soul, Funk & R&B', 'Jazz & Swing', 'Classical & Choral', 'Easy Listening',
@@ -34,11 +33,23 @@ const catLabel = id => catOf(id)?.name || id;
 const kindOf = id => catOf(id)?.like ?? '';
 const isFilm = id => kindOf(id) === 'Movies';
 const optLabel = (field, value) => prefs.labels[field]?.options.find(o => o.value === value)?.label || value;
+// Each category's own choices (Version, Binding…): items keep them in item.choices, under the group's id.
+const groupsIn = id => catOf(id)?.groups || [];
+const choiceLabel = (cat, g, value) => groupsIn(cat).find(x => x.id === g)?.options.find(o => o.value === value)?.label || value;
+// The choices an item has, in its category's order, as [group, value, label] (ones no longer listed come last).
+function choicesOf(i) {
+  const c = i.choices;
+  if (!c) return [];
+  const groups = groupsIn(i.category);
+  const out = groups.filter(g => c[g.id]).map(g => [g, c[g.id], choiceLabel(i.category, g.id, c[g.id])]);
+  for (const [k, v] of Object.entries(c)) if (v && !groups.some(g => g.id === k)) out.push([{ id: k, name: k }, v, v]);
+  return out;
+}
 
 const $ = sel => document.querySelector(sel);
 const state = {
   items: [], view: 'owned', category: 'All', format: '', query: '',
-  labels: noLabels(), inSet: false, genre: '',
+  labels: noLabels(), inSet: false, genre: '', choices: {},
   sort: ['title', 'recent', 'creator', 'year', 'format', 'genre'].includes(localStorage.getItem('sort')) ? localStorage.getItem('sort') : 'title',
   editing: null, photos: [], cover: null, prefill: null,
 };
@@ -503,7 +514,8 @@ function searchText(i) {
   let t = searchCache.get(i);
   if (!t) {
     const s = searchKey([i.title, i.creator, i.format, i.year, i.notes, i.barcode, i.edition, i.location, i.loaned_to,
-      i.collection, ...LABEL_FIELDS.flatMap(f => (i[f] ? [i[f], optLabel(f, i[f])] : [])), i.genre, i.subgenre]
+      i.collection, ...LABEL_FIELDS.flatMap(f => (i[f] ? [i[f], optLabel(f, i[f])] : [])), i.genre, i.subgenre,
+      ...choicesOf(i).flatMap(([, v, label]) => [v, label])]
       .filter(v => v != null).join(' '));
     t = { words: s, compact: s.replace(/ /g, '') };
     searchCache.set(i, t);
@@ -519,10 +531,12 @@ function filtered() {
   const key = searchKey(state.query);
   const q = key && { words: key.split(' '), compact: key.replace(/ /g, '') };
   const chosen = Object.entries(state.labels).filter(([, v]) => v);
+  const picks = Object.entries(state.choices).filter(([, v]) => v);
   const list = live().filter(i => inView(i) &&
     (state.category === 'All' || i.category === state.category) &&
     (!state.format || i.format === state.format) &&
     chosen.every(([f, v]) => i[f] === v) &&
+    picks.every(([g, v]) => i.choices?.[g] === v) &&
     (!state.inSet || !!i.collection) &&
     (!state.genre || i.genre === state.genre) &&
     (!q || matchesQuery(i, q)));
@@ -582,67 +596,67 @@ const AUDIENCE_CLASS = { Adults: ' aud-adults', 'Kids & family': ' aud-kids' };
 // The chosen one always stays tappable, so it can be switched off.
 const chipOff = (n, active) => (n || active ? '' : ' disabled title="Nothing matches together with your other choices"');
 
-// Music / Audiobooks: one chip per genre in use.
-function renderGenreFilters(viewItems) {
-  const box = $('#labelFilters');
-  const inCat = viewItems.filter(i => i.category === state.category);
-  const used = [...new Set(inCat.map(i => i.genre).filter(Boolean))]
-    .sort((a, b) => (GENRES.indexOf(a) + 1 || 99) - (GENRES.indexOf(b) + 1 || 99) || a.localeCompare(b));
-  if (state.genre && !used.includes(state.genre)) state.genre = '';
-  box.hidden = !used.length;
-  box.setAttribute('aria-label', `${catLabel(state.category)} filters`);
-  box.innerHTML = used.length ? `<div class="chip-group" role="group" aria-label="Genre">${used.map(g => {
-    const n = inCat.filter(i => i.genre === g && (!state.format || i.format === state.format)).length;
-    return `<button type="button" class="chip genre${state.genre === g ? ' active' : ''}" data-genre="${esc(g)}" aria-pressed="${state.genre === g}"${chipOff(n, state.genre === g)}>${esc(g)} <span class="count">${n}</span></button>`;
-  }).join('')}</div>` : '';
-}
-
-// Film & TV filter chips (Type / Style / Audience) and the box sets chip.
+// The filter buttons under the menus. Film & TV (and All): Type / Style / Audience. Music and the
+// other categories: their genres. Then the category's own choices (Version, Binding…) and the
+// "Box sets & series" button. Only what your items have gets a button.
 function renderLabelFilters(viewItems) {
-  if (state.category !== 'All' && !isFilm(state.category)) {
-    state.labels = noLabels(); state.inSet = false;
-    return renderGenreFilters(viewItems);
+  const all = state.category === 'All';
+  const cat = all ? null : catOf(state.category);
+  const film = all || isFilm(state.category);
+  if (!film) state.labels = noLabels();
+  // A choice of another category (or of a group since removed) no longer applies.
+  for (const g of Object.keys(state.choices)) if (!cat?.groups.some(x => x.id === g)) delete state.choices[g];
+  const pool = all ? viewItems : viewItems.filter(i => i.category === state.category);
+
+  // Each row of buttons: what it reads from an item, its choices in your order, and the one chosen.
+  const facets = film
+    ? LABEL_FIELDS.map(f => ({ kind: 'label', key: f, name: prefs.labels[f].name, get: i => i[f], options: prefs.labels[f].options, label: v => optLabel(f, v), on: state.labels[f] }))
+    : [{ kind: 'genre', key: 'genre', name: 'Genre', get: i => i.genre, options: GENRES.map(v => ({ value: v })), label: v => v, on: state.genre, cls: ' genre' }];
+  for (const g of cat?.groups || []) {
+    facets.push({ kind: 'choice', key: g.id, name: g.name, get: i => i.choices?.[g.id], options: g.options, label: v => choiceLabel(cat.id, g.id, v), on: state.choices[g.id] || '' });
   }
-  const films = viewItems.filter(i => isFilm(i.category) && (state.category === 'All' || i.category === state.category));
-  const show = films.some(i => FILM_FIELDS.some(f => i[f]));
-  const box = $('#labelFilters');
-  box.setAttribute('aria-label', `${state.category === 'All' ? catLabel('Movies') : catLabel(state.category)} filters`);
-  box.hidden = !show;
-  if (!show) {
-    state.labels = noLabels(); state.inSet = false;
-  } else {
-    // Count what each chip would show, given the other chips already chosen: one pass over the films.
-    // A film is counted under a field if it matches every chosen chip of the other fields.
-    const counts = Object.fromEntries(LABEL_FIELDS.map(f => [f, new Map()]));
-    const present = Object.fromEntries(LABEL_FIELDS.map(f => [f, new Set()]));
-    const chosen = LABEL_FIELDS.filter(f => state.labels[f]);
-    const add = (f, v) => { if (v) counts[f].set(v, (counts[f].get(v) || 0) + 1); };
-    for (const i of films) {
-      for (const f of LABEL_FIELDS) if (i[f]) present[f].add(i[f]);
-      if ((state.format && i.format !== state.format) || (state.genre && i.genre !== state.genre)) continue;
-      let missed = null, misses = 0;
-      for (const f of chosen) if (i[f] !== state.labels[f]) { missed = f; misses++; }
-      if (misses === 1) add(missed, i[missed]);
-      else if (!misses) for (const f of LABEL_FIELDS) add(f, i[f]);
-    }
-    const countFor = (field, value) => counts[field].get(value) || 0;
-    box.innerHTML = LABEL_FIELDS.map(field => {
-      const { name, options } = prefs.labels[field];
-      // Your choices in your order, then any value an item has that isn't in the list (so nothing is unreachable).
-      const values = options.map(o => o.value);
-      for (const v of present[field]) if (!values.includes(v)) values.push(v);
-      // Every label you have stays in place; ones that would show nothing with the current choice are greyed out.
-      const chips = values.filter(v => state.labels[field] === v || present[field].has(v)).map(v => [v, countFor(field, v)]);
-      return chips.length ? `<div class="chip-group" role="group" aria-label="${esc(name)}">${chips.map(([v, n]) =>
-        `<button type="button" class="chip${state.labels[field] === v ? ' active' : ''}" data-field="${field}" data-value="${esc(v)}" aria-pressed="${state.labels[field] === v}"${chipOff(n, state.labels[field] === v)}>${esc(optLabel(field, v))} <span class="count">${n}</span></button>`).join('')}</div>` : '';
-    }).join('');
+  const sets = { kind: 'sets', key: '', get: i => (i.collection ? 'yes' : ''), on: state.inSet ? 'yes' : '' };
+  const every = [...facets, sets];
+  // With genre buttons the genre menu works through them; otherwise it is a filter of its own.
+  const genreMenu = film && state.genre;
+
+  // Count what each button would show, given the other buttons already chosen: one pass over the items.
+  // An item is counted under a row if it matches every chosen button of the other rows.
+  const counts = every.map(() => new Map()), present = every.map(() => new Set());
+  const chosen = every.map((f, n) => n).filter(n => every[n].on);
+  const add = (n, v) => { if (v) counts[n].set(v, (counts[n].get(v) || 0) + 1); };
+  for (const i of pool) {
+    const vals = every.map(f => f.get(i));
+    vals.forEach((v, n) => { if (v) present[n].add(v); });
+    if ((state.format && i.format !== state.format) || (genreMenu && i.genre !== state.genre)) continue;
+    let missed = -1, misses = 0;
+    for (const n of chosen) if (vals[n] !== every[n].on) { missed = n; if (++misses > 1) break; }
+    if (misses === 1) add(missed, vals[missed]);
+    else if (!misses) vals.forEach((v, n) => add(n, v));
   }
-  // "Box sets & collections": show only films that belong to one, grouped by set.
-  const inSets = films.filter(i => i.collection && (!state.format || i.format === state.format) && (!state.genre || i.genre === state.genre) &&
-    LABEL_FIELDS.every(f => !state.labels[f] || i[f] === state.labels[f])).length;
-  if (show && (state.inSet || films.some(i => i.collection))) {
-    box.insertAdjacentHTML('beforeend', `<div class="chip-group"><button type="button" class="chip${state.inSet ? ' active' : ''}" data-toggle="inSet" aria-pressed="${!!state.inSet}"${chipOff(inSets, state.inSet)}>Box sets &amp; collections <span class="count">${inSets}</span></button></div>`);
+
+  let html = facets.map((f, n) => {
+    // Your choices in your order, then any value an item has that isn't in the list (so nothing is unreachable).
+    const values = f.options.map(o => o.value);
+    values.push(...[...present[n]].filter(v => !values.includes(v)).sort(cmp));
+    // Every button you have stays in place; ones that would show nothing with the current choice are greyed out.
+    const chips = values.filter(v => v === f.on || present[n].has(v));
+    return chips.length ? `<div class="chip-group" role="group" aria-label="${esc(f.name)}">${chips.map(v => {
+      const c = counts[n].get(v) || 0, on = v === f.on;
+      return `<button type="button" class="chip${f.cls || ''}${on ? ' active' : ''}" data-facet="${f.kind}" data-key="${esc(f.key)}" data-value="${esc(v)}" aria-pressed="${on}"${chipOff(c, on)}>${esc(f.label(v))} <span class="count">${c}</span></button>`;
+    }).join('')}</div>` : '';
+  }).join('');
+  // "Box sets & series": only what belongs to one, grouped by set.
+  const s = every.length - 1;
+  if (state.inSet || present[s].size) {
+    const c = counts[s].get('yes') || 0;
+    html += `<div class="chip-group"><button type="button" class="chip${state.inSet ? ' active' : ''}" data-toggle="inSet" aria-pressed="${!!state.inSet}"${chipOff(c, state.inSet)}>Box sets &amp; series <span class="count">${c}</span></button></div>`;
   } else state.inSet = false;
+
+  const box = $('#labelFilters');
+  box.setAttribute('aria-label', all ? 'Filters' : `${catLabel(state.category)} filters`);
+  box.hidden = !html;
+  box.innerHTML = html;
 }
 
 // The suggestions under the Genre, Subgenre and Collection boxes: filled when the item form opens,
@@ -789,6 +803,7 @@ function render() {
               (i.audience ? `<span class="tag${AUDIENCE_CLASS[i.audience] || ''}">${esc(optLabel('audience', i.audience))}</span>` : '')
             : !isFilm(i.category) && i.genre ? `<span class="tag cat-${esc(kindOf(i.category))}">${esc(i.genre)}</span>`
             : `<span class="tag cat-${esc(kindOf(i.category))}">${esc(catLabel(i.category))}</span>`}
+          ${choicesOf(i).map(([, , label]) => `<span class="tag">${esc(label)}</span>`).join('')}
           ${i.loaned_to && owned(i) ? `<span class="tag loan">Lent to ${esc(i.loaned_to)}</span>` : ''}
         </div>
       </div>
@@ -813,7 +828,7 @@ function render() {
     }
     finish();
   } else nodes.push(...list);
-  showCards(nodes, card, JSON.stringify([state.view, state.category, state.format, state.genre, state.labels, state.inSet, state.sort, state.query]));
+  showCards(nodes, card, JSON.stringify([state.view, state.category, state.format, state.genre, state.labels, state.choices, state.inSet, state.sort, state.query]));
 
   const empty = $('#empty');
   const renamed = v => prefs.views[v] !== VIEW_NAMES[v];
@@ -868,22 +883,40 @@ function buildCategoryField() {
     `<label><input type="radio" name="category" value="${esc(c.id)}"><span>${esc(c.name)}</span></label>`).join('');
 }
 
+// One row of tap choices. A choice this item has that's no longer in the list stays available, so saving doesn't drop it.
+function choiceRowHTML(name, title, options, value, attrs = '', note = '') {
+  const opts = [...options];
+  if (value && !opts.some(o => o.value === value)) opts.push({ value, label: value });
+  if (!opts.length) return '';
+  const cols = opts.length <= 4 ? opts.length : 3;
+  return `<div class="field"><span>${esc(title)}</span>
+    <div class="segmented${cols === 4 ? ' four' : ''}" style="grid-template-columns:repeat(${cols},1fr)" role="radiogroup" aria-label="${esc(title)}">
+      ${opts.map(o => `<label><input type="radio" name="${esc(name)}"${attrs} value="${esc(o.value)}"${o.value === value ? ' checked' : ''}><span>${esc(o.label)}</span></label>`).join('')}
+    </div>${note}
+  </div>`;
+}
+
 function buildLabelFields(src) {
   $('#labelFields').innerHTML = LABEL_FIELDS.map(f => {
     const { name, options } = prefs.labels[f];
-    const opts = [...options];
-    // A choice this item has that's no longer in the list stays available, so saving doesn't drop it.
-    if (src[f] && !opts.some(o => o.value === src[f])) opts.push({ value: src[f], label: src[f] });
-    if (!opts.length) return '';
-    const cols = opts.length <= 4 ? opts.length : 3;
     const live = f === 'style' && options.find(o => o.value === 'Live action');
-    return `<div class="field"><span>${esc(name)}</span>
-      <div class="segmented${cols === 4 ? ' four' : ''}" style="grid-template-columns:repeat(${cols},1fr)" role="radiogroup" aria-label="${esc(name)}">
-        ${opts.map(o => `<label><input type="radio" name="${f}" value="${esc(o.value)}"><span>${esc(o.label)}</span></label>`).join('')}
-      </div>
-      ${live ? `<small class="muted small">${esc(live.label)} = a live-action version of a cartoon, anime or game (e.g. The Lion King 2019, Sonic). Leave empty for ordinary films.</small>` : ''}
-    </div>`;
+    return choiceRowHTML(f, name, options, src[f], '', live
+      ? `<small class="muted small">${esc(live.label)} = a live-action version of a cartoon, anime or game (e.g. The Lion King 2019, Sonic). Leave empty for ordinary films.</small>` : '');
   }).join('');
+}
+
+// The category's own choices (Version, Binding…), built for the category picked in the form. Switching
+// to another category and back keeps what you chose, and a group both have (e.g. Audience) carries over.
+let choiceMemo = {};
+const choiceBox = () => $('#choiceFields');
+const formChoices = () => Object.fromEntries([...choiceBox().querySelectorAll('input:checked')].map(r => [r.dataset.group, r.value]));
+function buildChoiceFields(cat) {
+  const box = choiceBox(), now = formChoices();
+  for (const g of groupsIn(box.dataset.cat)) choiceMemo[g.id] = now[g.id] || '';
+  box.dataset.cat = cat;
+  const groups = groupsIn(cat);
+  box.innerHTML = groups.map(g => choiceRowHTML(`choice_${g.id}`, g.name, g.options, choiceMemo[g.id], ` data-group="${esc(g.id)}"`)).join('');
+  groups.forEach(g => { lastChecked[`choice_${g.id}`] = choiceMemo[g.id] || ''; });
 }
 const currentFormat = () => ($('#formatSelect').value === '__other' ? $('#customFormat').value.trim() : $('#formatSelect').value);
 
@@ -904,14 +937,23 @@ function renderPhotos() {
   $('#photoStrip').querySelectorAll('.ph').forEach(ph => { ph.querySelector('img').src = picURL(ph.dataset.cover ? state.cover : state.photos[+ph.dataset.n]); });
 }
 
+// The details that fit the category picked in the form.
 function updateCreatorLabel() {
-  const cat = form.category.value;
-  $('#creatorLabel').textContent = catOf(cat)?.creator || 'Creator';
-  $('#filmFields').hidden = !isFilm(cat);
-  $('#musicFields').hidden = isFilm(cat);
+  const cat = form.category.value, c = catOf(cat), film = isFilm(cat);
+  $('#creatorLabel').textContent = c?.creator || 'Creator';
+  $('#labelFields').hidden = !film;
+  $('#filmGenreField').hidden = !film;
+  $('#genreField').hidden = film;
+  $('#subgenreField').hidden = film;
+  if (choiceBox().dataset.cat !== cat) buildChoiceFields(cat);
+  // The box set / series box: for the categories that have it, and for anything already in a set.
+  $('#seriesField').hidden = !c?.series && !form.collection.value.trim();
+  form.collection.placeholder = film ? 'e.g. Harry Potter Collection' : 'e.g. Harry Potter series';
+  const taps = (film && LABEL_FIELDS.some(f => prefs.labels[f].options.length)) || !!choiceBox().children.length;
+  $('#detailLegend').textContent = taps ? 'Optional. Tap a choice again to clear it.' : 'Optional';
 }
 
-// Film & TV label radios can be cleared by tapping the selected one again.
+// Tap choices (Film & TV labels and each category's own) can be cleared by tapping the selected one again.
 const lastChecked = {};
 function setFilmLabels(src) {
   LABEL_FIELDS.forEach(f => {
@@ -925,7 +967,7 @@ function setFilmLabels(src) {
 }
 function onFilmLabelClick(e) {
   const r = e.target.closest('input[type=radio]');
-  if (!r || !LABEL_FIELDS.includes(r.name)) return;
+  if (!r || !(LABEL_FIELDS.includes(r.name) || r.dataset.group)) return;
   if (lastChecked[r.name] === r.value) { r.checked = false; lastChecked[r.name] = ''; }
   else lastChecked[r.name] = r.value;
 }
@@ -973,6 +1015,9 @@ function openItem(item, prefill = null) {
   const labels = item ? src : { ...(hasMovie ? { media_type: 'Movie' } : {}), ...src };
   buildLabelFields(labels);
   setFilmLabels(labels);
+  choiceBox().dataset.cat = '';
+  choiceMemo = { ...(src.choices || {}) };
+  buildChoiceFields(category);
   DETAIL_FIELDS.forEach(f => { form[f].value = src[f] ?? ''; });
   $('#moreDetails').open = DETAIL_FIELDS.slice(0, 6).some(f => src[f]);
   $('#loanDetails').open = !!src.loaned_to;
@@ -1023,7 +1068,15 @@ async function saveItem(e) {
   DETAIL_FIELDS.forEach(f => { item[f] = form[f].value.trim() || null; });
   const film = isFilm(item.category);
   LABEL_FIELDS.forEach(f => { item[f] = film ? (form.querySelector(`input[name=${f}]:checked`)?.value || null) : null; });
-  item.collection = film ? (form.collection.value.trim() || null) : null;
+  // The category's own choices. One of a group that isn't in the list any more (removed on another
+  // device, say) is kept, unless the item moved to another category.
+  const choices = formChoices();
+  const known = new Set(groupsIn(item.category).map(g => g.id));
+  if (state.editing?.category === item.category) {
+    for (const [k, v] of Object.entries(state.editing.choices || {})) if (v && !known.has(k)) choices[k] = v;
+  }
+  item.choices = Object.keys(choices).length ? choices : null;
+  item.collection = form.collection.value.trim() || null;
   item.genre = (film ? form.film_genre.value : form.genre.value).trim() || null;
   item.subgenre = film ? null : (form.subgenre.value.trim() || null);
   item.barcode = barcode || null;
@@ -1045,7 +1098,7 @@ function showItem(item) {
   if (!paging.nodes.some(n => n.id === item.id)) {
     Object.assign(state, {
       view: item.status === 'wishlist' ? 'wishlist' : 'owned', category: item.category, format: '', genre: '', inSet: false, query: '',
-      labels: noLabels(),
+      labels: noLabels(), choices: {},
     });
     $('#search').value = '';
     render();
@@ -1737,7 +1790,7 @@ async function exportBackup() {
 
 // The collection as an Excel file. Its first tab, "Media Shelf", works like the app: the same menus along
 // the top (Collection / Wishlist / Lent out, the categories, format, genre, sort, search, the Film & TV
-// labels and box sets) and the list they give underneath, in exactly the app's order. A formula does that
+// labels, each category's own choices and box sets) and the list they give underneath, in exactly the app's order. A formula does that
 // (FILTER and SORT, in Excel 2021 and later, Microsoft 365, Excel on the web and phones, and Google Sheets);
 // the list as the app shows it now is saved with it, so it shows even before anything is worked out.
 // The "All items" tab holds everything it reads from: a filter button on every column heading, and a
@@ -1770,13 +1823,36 @@ async function exportSpreadsheet() {
     };
     const yearOf = v => (/^\d{1,4}$/.test(String(v ?? '').trim()) ? Number(v) : v);
     const dateOf = v => sheetDate(v) ?? v;
+    // The Film & TV labels and each category's own choices: one column per name, so Audience in Books
+    // and in Audiobooks (and the Film & TV Audience) share one.
+    const choiceCols = new Map();
+    for (const f of LABEL_FIELDS) {
+      const k = prefs.labels[f].name.toLowerCase();
+      choiceCols.set(choiceCols.has(k) ? f : k, { key: f, name: prefs.labels[f].name, field: f, groups: new Map(), order: prefs.labels[f].options.map(o => o.label) });
+    }
+    for (const c of prefs.cats) {
+      for (const g of c.groups) {
+        const k = g.name.trim().toLowerCase();
+        if (!choiceCols.has(k)) choiceCols.set(k, { key: `choice:${k}`, name: g.name, groups: new Map(), order: [] });
+        const col = choiceCols.get(k);
+        col.groups.set(c.id, g.id);
+        // Its choices in their order: one the column doesn't have yet goes after the one before it (Teens between Kids & family and Adults).
+        let at = -1;
+        for (const o of g.options) { const k = col.order.indexOf(o.label); if (k >= 0) at = k; else col.order.splice(++at, 0, o.label); }
+      }
+    }
+    const choiceOf = col => i => {
+      if (col.field && i[col.field]) return optLabel(col.field, i[col.field]);
+      const g = col.groups.get(i.category), v = g && i.choices?.[g];
+      return v ? choiceLabel(i.category, g, v) : null;
+    };
     const all = [
       { key: 'title', name: 'Title', get: i => i.title, max: 60 },
       { key: 'creator', name: 'Artist / Director / Author', get: i => i.creator, max: 40 },
       { key: 'category', name: 'Category', get: i => catLabel(i.category) },
       { key: 'format', name: 'Format', get: i => i.format },
-      ...LABEL_FIELDS.map(f => ({ key: f, name: prefs.labels[f].name, get: i => i[f] && optLabel(f, i[f]) })),
-      { key: 'collection', name: 'Box set / collection', get: i => i.collection, max: 40 },
+      ...[...choiceCols.values()].map(col => ({ key: col.key, name: col.name, get: choiceOf(col) })),
+      { key: 'collection', name: 'Box set / series', get: i => i.collection, max: 40 },
       { key: 'genre', name: 'Genre', get: i => i.genre }, { key: 'subgenre', name: 'Genre detail', get: i => i.subgenre, max: 30 },
       { key: 'year', name: 'Year', get: i => yearOf(i.year) },
       { key: 'status', name: 'Status', get: i => (i.status === 'wishlist' ? 'Wishlist' : 'Own') },
@@ -1813,7 +1889,7 @@ async function exportSpreadsheet() {
       .filter(o => !['creator', 'year', 'format', 'genre'].includes(o.value) || used(o.value))
       .map(o => ({ name: o.textContent, sort: o.value }));
     const sorts = orders.length; // the Sort menu; box sets are their own choice
-    if (used('collection')) orders.push({ name: 'Box sets & collections', inSet: true });
+    if (used('collection')) orders.push({ name: 'Box sets & series', inSet: true });
     const where = new Map(items.map((i, k) => [i, k]));
     const ranks = [];
     for (const o of orders) {
@@ -1849,7 +1925,7 @@ async function exportSpreadsheet() {
         for (const r of rows) { const v = r[n]; if (v != null && v !== '' && !seen.has(String(v).toLowerCase())) seen.set(String(v).toLowerCase(), String(v)); }
         return [...seen.values()].sort(byKey);
       };
-      const views = prefs.views, EVERY = 'Everything', ALL = 'All', ONLY_SETS = 'Only box sets', ALL_SETS = 'Show all';
+      const views = prefs.views, EVERY = 'Everything', ALL = 'All', ONLY_SETS = 'Only box sets & series', ALL_SETS = 'Show all';
       const status = ref('status'), lentTo = ref('lentTo');
       const controls = [{
         label: 'Show', options: [views.owned, views.wishlist, views.loaned, EVERY], value: views.owned,
@@ -1871,14 +1947,13 @@ async function exportSpreadsheet() {
       const searchRange = range(columns.length - 1);
       controls.push({ label: 'Search', value: '', search: true,
         test: c => `((TRIM(${c})="")+ISNUMBER(SEARCH(${typed.replace('SEARCHED', `SUBSTITUTE(${c},"&","and")`)},${searchRange})))` });
-      for (const f of LABEL_FIELDS) {
-        if (!ref(f)) continue;
-        const order = prefs.labels[f].options.map(o => o.label);
+      for (const { key, name, order } of choiceCols.values()) {
+        if (!ref(key)) continue;
         const place = v => (order.indexOf(v) < 0 ? order.length : order.indexOf(v));
-        const options = distinct(f).sort((a, b) => place(a) - place(b));
-        controls.push({ label: prefs.labels[f].name, options: [ALL, ...options], value: ALL, test: c => `((${c}=${q(ALL)})+(${ref(f)}=${c}))` });
+        const options = distinct(key).sort((a, b) => place(a) - place(b));
+        controls.push({ label: name, options: [ALL, ...options], value: ALL, test: c => `((${c}=${q(ALL)})+(${ref(key)}=${c}))` });
       }
-      if (ref('collection')) controls.push({ label: 'Box sets & collections', options: [ALL_SETS, ONLY_SETS], value: ALL_SETS, box: true,
+      if (ref('collection')) controls.push({ label: 'Box sets & series', options: [ALL_SETS, ONLY_SETS], value: ALL_SETS, box: true,
         test: c => `((${c}<>${q(ONLY_SETS)})+(${ref('collection')}<>""))` });
       controls.forEach((c, n) => { c.cell = `$${L(n)}$3`; c.list = `Lists!$${L(n)}$1:$${L(n)}$${c.options?.length || 1}`; });
       const box = controls.find(c => c.box), sortBy = controls.find(c => c.sort);
@@ -2133,6 +2208,7 @@ function wire() {
   });
   $('#tabs').addEventListener('click', e => {
     const b = e.target.closest('button'); if (!b) return;
+    if (b.dataset.cat !== state.category) state.choices = {}; // each category has choices of its own
     state.category = b.dataset.cat; render(); toResults();
   });
   // Wait for a short pause in typing before redrawing, so typing stays smooth on phones.
@@ -2148,12 +2224,16 @@ function wire() {
   $('#labelFilters').addEventListener('click', e => {
     const c = e.target.closest('.chip'); if (!c) return;
     if (c.dataset.toggle === 'inSet') { state.inSet = !state.inSet; render(); return toResults(); }
-    if (c.dataset.genre) { state.genre = state.genre === c.dataset.genre ? '' : c.dataset.genre; render(); return toResults(); }
-    const f = c.dataset.field;
-    state.labels[f] = state.labels[f] === c.dataset.value ? '' : c.dataset.value;
+    // Tapping the chosen button again switches it off.
+    const { facet, key, value } = c.dataset;
+    const flip = v => (v === value ? '' : value);
+    if (facet === 'genre') state.genre = flip(state.genre);
+    else if (facet === 'label') state.labels[key] = flip(state.labels[key]);
+    else if (facet === 'choice') state.choices[key] = flip(state.choices[key]);
+    else return;
     render(); toResults();
   });
-  $('#filmFields').addEventListener('click', onFilmLabelClick);
+  $('#detailFields').addEventListener('click', onFilmLabelClick);
   $('#sort').value = state.sort;
   $('#sort').addEventListener('change', e => { state.sort = e.target.value; localStorage.setItem('sort', state.sort); render(); toResults(); });
   $('#grid').addEventListener('click', e => {

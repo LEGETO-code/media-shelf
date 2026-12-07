@@ -476,6 +476,16 @@ details.edit > summary + * { margin-top: 0; }
   background: var(--surface); color: var(--danger); font-size: 18px; line-height: 1; padding: 0;
 }
 .icon-x:disabled { color: var(--muted); opacity: .35; cursor: default; }
+details.edit details.edit { background: var(--surface-2); }
+.field > .muted.small { margin: 0; font-weight: 400; color: var(--muted); }
+.icon-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(40px, 1fr)); gap: 4px; }
+.icon-pick {
+  height: 40px; border: 1px solid transparent; border-radius: 10px; background: var(--surface-2);
+  font-size: 22px; line-height: 1; padding: 0; cursor: pointer;
+}
+.icon-pick.on { border-color: var(--accent); background: var(--surface); box-shadow: 0 0 0 1px var(--accent); }
+.check-row { display: flex; align-items: center; gap: 10px; font-size: 15px; cursor: pointer; }
+.check-row input { width: 20px; height: 20px; flex-shrink: 0; accent-color: var(--accent); }
 
 /* Scanner */
 dialog.scan {

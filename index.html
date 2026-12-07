@@ -119,33 +119,31 @@
           <div class="segmented" id="categoryField" role="radiogroup" aria-label="Category"></div>
         </div>
 
-        <fieldset class="film-fields" id="filmFields">
-          <legend class="muted small">Optional. Tap a choice again to clear it.</legend>
-          <!-- Type, Style and Audience, filled in from your choices when the form opens -->
+        <fieldset class="film-fields" id="detailFields">
+          <legend class="muted small" id="detailLegend">Optional. Tap a choice again to clear it.</legend>
+          <!-- Film & TV: Type, Style and Audience, filled in from your choices when the form opens -->
           <div id="labelFields" class="label-fields"></div>
-          <label class="field">
+          <!-- The category's own choices (Version, Binding…), from Settings → Names & categories -->
+          <div id="choiceFields" class="label-fields"></div>
+          <label class="field" id="filmGenreField">
             <span>Genre</span>
             <input name="film_genre" list="datalistFilmGenres" autocomplete="off" placeholder="e.g. Comedy, Action &amp; Adventure">
             <datalist id="datalistFilmGenres"></datalist>
           </label>
-          <label class="field">
-            <span>Box set / collection</span>
-            <input name="collection" list="datalistCollections" autocomplete="off" placeholder="e.g. Harry Potter Collection">
-            <datalist id="datalistCollections"></datalist>
-          </label>
-        </fieldset>
-
-        <fieldset class="film-fields" id="musicFields" hidden>
-          <legend class="muted small">Optional</legend>
-          <label class="field">
+          <label class="field" id="genreField" hidden>
             <span>Genre</span>
             <input name="genre" list="datalistGenres" autocomplete="off" placeholder="e.g. Pop, Jazz & Swing, Christmas">
             <datalist id="datalistGenres"></datalist>
           </label>
-          <label class="field">
+          <label class="field" id="subgenreField" hidden>
             <span>Genre detail</span>
             <input name="subgenre" list="datalistSubgenres" autocomplete="off" placeholder="e.g. Vocal Jazz / Swing">
             <datalist id="datalistSubgenres"></datalist>
+          </label>
+          <label class="field" id="seriesField">
+            <span>Box set / series</span>
+            <input name="collection" list="datalistCollections" autocomplete="off" placeholder="e.g. Harry Potter Collection">
+            <datalist id="datalistCollections"></datalist>
           </label>
         </fieldset>
 
@@ -375,7 +373,7 @@
 
       <section class="card">
         <h3>Backup &amp; export</h3>
-        <p class="muted">A backup file holds everything, photos included, and can be restored on any device. A very big collection is saved as several files: choose them all together when importing. The spreadsheet opens in Excel or Google Sheets on its Media Shelf tab: the same menus as the app along the top (your lists, the categories, format, genre, sort, search and the Film &amp; TV choices), and the list underneath follows whatever you choose, in the same order as the app. Excel 2021 or newer, Microsoft 365, or Excel on a phone or the web is needed for the menus; the All items tab works everywhere.</p>
+        <p class="muted">A backup file holds everything, photos included, and can be restored on any device. A very big collection is saved as several files: choose them all together when importing. The spreadsheet opens in Excel or Google Sheets on its Media Shelf tab: the same menus as the app along the top (your lists, the categories, format, genre, sort, search, the Film &amp; TV choices and each category's own), and the list underneath follows whatever you choose, in the same order as the app. Excel 2021 or newer, Microsoft 365, or Excel on a phone or the web is needed for the menus; the All items tab works everywhere.</p>
         <div class="row">
           <button type="button" class="btn" id="exportBtn">Export backup</button>
           <label class="btn ghost"><input type="file" id="importFile" accept="application/json,.json" multiple hidden>Import backup</label>
