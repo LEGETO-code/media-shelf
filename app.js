@@ -9,7 +9,7 @@ import { resolvePrefs, LABEL_FIELDS, VIEW_NAMES } from './prefs.js';
 import { openCustomize } from './customize.js';
 import { makeXlsx, sheetDate, colName, fitWidths } from './xlsx.js';
 
-const APP_VERSION = '2.14.1';
+const APP_VERSION = '2.14.2';
 // Film & TV labels (Type, Style, Audience). Each is optional; tap a selected choice again to clear it.
 // Their names and choices can be changed in Settings → Names & categories (see prefs.js).
 const noLabels = () => Object.fromEntries(LABEL_FIELDS.map(f => [f, '']));
@@ -627,20 +627,21 @@ const AUDIENCE_CLASS = { Adults: ' aud-adults', 'Kids & family': ' aud-kids' };
 // The chosen one always stays tappable, so it can be switched off.
 const chipOff = (n, active) => (n || active ? '' : ' disabled title="Nothing matches together with your other choices"');
 
-// The filter buttons under the menus. Film & TV (and All): Type / Style / Audience. Music and the
-// other categories: their genres. Then the category's own choices (Version, Binding…) and the
-// "Box sets & series" button. Only what your items have gets a button.
+// The filter buttons under the menus. Film & TV: Type / Style / Audience. Music and the other
+// categories: their genres. Then the category's own choices (Version, Binding…) and the
+// "Box sets & series" button. All has only that last one: each category's buttons are in its own tab,
+// and how many each category has is on its tab. Only what your items have gets a button.
 function renderLabelFilters(viewItems) {
   const all = state.category === 'All';
   const cat = all ? null : catOf(state.category);
-  const film = all || isFilm(state.category);
+  const film = !all && isFilm(state.category);
   if (!film) state.labels = noLabels();
   // A choice of another category (or of a group since removed) no longer applies.
   for (const g of Object.keys(state.choices)) if (!cat?.groups.some(x => x.id === g)) delete state.choices[g];
 
   // Each row of buttons: what it reads from an item, its choices in your order, and the one chosen.
-  const facets = film
-    ? LABEL_FIELDS.map(f => ({ kind: 'label', key: f, name: prefs.labels[f].name, get: i => i[f], options: prefs.labels[f].options, label: v => optLabel(f, v), on: state.labels[f] }))
+  const facets = all ? []
+    : film ? LABEL_FIELDS.map(f => ({ kind: 'label', key: f, name: prefs.labels[f].name, get: i => i[f], options: prefs.labels[f].options, label: v => optLabel(f, v), on: state.labels[f] }))
     : [{ kind: 'genre', key: 'genre', name: 'Genre', get: i => i.genre, options: GENRES.map(v => ({ value: v })), label: v => v, on: state.genre, cls: ' genre' }];
   for (const g of cat?.groups || []) {
     facets.push({ kind: 'choice', key: g.id, name: g.name, get: i => i.choices?.[g.id], options: g.options, label: v => choiceLabel(cat.id, g.id, v), on: state.choices[g.id] || '' });
@@ -648,7 +649,7 @@ function renderLabelFilters(viewItems) {
   const sets = { kind: 'sets', key: '', get: i => (i.collection ? 'yes' : ''), on: state.inSet ? 'yes' : '' };
   const every = [...facets, sets];
   // With genre buttons the genre menu works through them; otherwise it is a filter of its own.
-  const genreMenu = film && state.genre;
+  const genreMenu = !facets.some(f => f.kind === 'genre') && state.genre;
 
   // Count what each button would show, given the other buttons already chosen: one pass over the items.
   // An item is counted under a row if it matches every chosen button of the other rows.
