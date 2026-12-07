@@ -1,6 +1,6 @@
 // Offline support: keeps a copy of the app on the device so it opens without internet.
 // Strategy: serve from the cache instantly, refresh the cache in the background when online.
-const CACHE = 'media-shelf-v36';
+const CACHE = 'media-shelf-v37';
 const IMAGES = 'media-shelf-images-v2';
 const KEEP = [CACHE, 'media-shelf-ocr', IMAGES];
 const ASSETS = [

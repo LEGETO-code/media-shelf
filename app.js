@@ -9,7 +9,7 @@ import { resolvePrefs, LABEL_FIELDS, VIEW_NAMES } from './prefs.js';
 import { openCustomize } from './customize.js';
 import { makeXlsx, sheetDate, colName, fitWidths } from './xlsx.js';
 
-const APP_VERSION = '2.14.5';
+const APP_VERSION = '2.14.6';
 // Film & TV labels (Type, Style, Audience). Each is optional; tap a selected choice again to clear it.
 // Their names and choices can be changed in Settings → Names & categories (see prefs.js).
 const noLabels = () => Object.fromEntries(LABEL_FIELDS.map(f => [f, '']));
@@ -631,20 +631,29 @@ const chipOff = (n, active) => (n || active ? '' : ' disabled title="Nothing mat
 const catChips = perCat => `<div class="chip-group" role="group" aria-label="Categories">${prefs.cats.map(c =>
   `<button type="button" class="chip" data-cat="${esc(c.id)}"><span aria-hidden="true">${esc(c.icon)}</span> ${esc(c.name)} <span class="count">${perCat.get(c.id) || 0}</span></button>`).join('')}</div>`;
 
-// The buttons under the menus. All: your categories with their counts. Film & TV: Type / Style /
-// Audience. Music and the other categories: their genres. Then the category's own choices (Version,
-// Binding…) and the "Box sets & series" button. Only what your items have gets a filter button.
+// The buttons under the menus. All: only your categories with their counts (no filters, so All shows
+// everything). Film & TV: Type / Style / Audience. Music and the other categories: their genres. Then
+// the category's own choices (Version, Binding…) and the "Box sets & series" button. Only what your
+// items have gets a filter button.
 function renderLabelFilters(viewItems, perCat) {
+  const box = $('#labelFilters');
   const all = state.category === 'All';
   const cat = all ? null : catOf(state.category);
   const film = !all && isFilm(state.category);
   if (!film) state.labels = noLabels();
   // A choice of another category (or of a group since removed) no longer applies.
   for (const g of Object.keys(state.choices)) if (!cat?.groups.some(x => x.id === g)) delete state.choices[g];
+  box.classList.toggle('wrap', all); // on All the categories wrap, so you see them all at once
+  if (all) {
+    state.inSet = false;
+    box.setAttribute('aria-label', 'Categories');
+    box.hidden = !prefs.cats.length;
+    box.innerHTML = catChips(perCat);
+    return;
+  }
 
   // Each row of buttons: what it reads from an item, its choices in your order, and the one chosen.
-  const facets = all ? []
-    : film ? LABEL_FIELDS.map(f => ({ kind: 'label', key: f, name: prefs.labels[f].name, get: i => i[f], options: prefs.labels[f].options, label: v => optLabel(f, v), on: state.labels[f] }))
+  const facets = film ? LABEL_FIELDS.map(f => ({ kind: 'label', key: f, name: prefs.labels[f].name, get: i => i[f], options: prefs.labels[f].options, label: v => optLabel(f, v), on: state.labels[f] }))
     : [{ kind: 'genre', key: 'genre', name: 'Genre', get: i => i.genre, options: GENRES.map(v => ({ value: v })), label: v => v, on: state.genre, cls: ' genre' }];
   for (const g of cat?.groups || []) {
     facets.push({ kind: 'choice', key: g.id, name: g.name, get: i => i.choices?.[g.id], options: g.options, label: v => choiceLabel(cat.id, g.id, v), on: state.choices[g.id] || '' });
@@ -661,7 +670,7 @@ function renderLabelFilters(viewItems, perCat) {
   const add = (n, v) => { if (v) counts[n].set(v, (counts[n].get(v) || 0) + 1); };
   const R = every.length, vals = new Array(R);
   for (const i of viewItems) {
-    if (!all && i.category !== state.category) continue;
+    if (i.category !== state.category) continue;
     for (let n = 0; n < R; n++) { const v = vals[n] = every[n].get(i); if (v) present[n].add(v); }
     if ((state.format && i.format !== state.format) || (genreMenu && i.genre !== state.genre)) continue;
     let missed = -1, misses = 0;
@@ -670,7 +679,7 @@ function renderLabelFilters(viewItems, perCat) {
     else if (!misses) for (let n = 0; n < R; n++) add(n, vals[n]);
   }
 
-  let html = (all ? catChips(perCat) : '') + facets.map((f, n) => {
+  let html = facets.map((f, n) => {
     // Your choices in your order, then any value an item has that isn't in the list (so nothing is unreachable).
     const values = f.options.map(o => o.value);
     values.push(...[...present[n]].filter(v => !values.includes(v)).sort(cmp));
@@ -688,9 +697,7 @@ function renderLabelFilters(viewItems, perCat) {
     html += `<div class="chip-group"><button type="button" class="chip${state.inSet ? ' active' : ''}" data-toggle="inSet" aria-pressed="${!!state.inSet}"${chipOff(c, state.inSet)}>Box sets &amp; series <span class="count">${c}</span></button></div>`;
   } else state.inSet = false;
 
-  const box = $('#labelFilters');
-  box.setAttribute('aria-label', all ? 'Categories and filters' : `${catLabel(state.category)} filters`);
-  box.classList.toggle('wrap', all); // on All the categories wrap, so you see them all at once
+  box.setAttribute('aria-label', `${catLabel(state.category)} filters`);
   box.hidden = !html;
   box.innerHTML = html;
 }
