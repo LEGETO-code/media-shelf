@@ -9,7 +9,7 @@ import { resolvePrefs, LABEL_FIELDS, VIEW_NAMES } from './prefs.js';
 import { openCustomize } from './customize.js';
 import { makeXlsx, sheetDate, colName, fitWidths } from './xlsx.js';
 
-const APP_VERSION = '2.14.6';
+const APP_VERSION = '2.15.0';
 // Film & TV labels (Type, Style, Audience). Each is optional; tap a selected choice again to clear it.
 // Their names and choices can be changed in Settings → Names & categories (see prefs.js).
 const noLabels = () => Object.fromEntries(LABEL_FIELDS.map(f => [f, '']));
@@ -50,6 +50,7 @@ const $ = sel => document.querySelector(sel);
 const state = {
   items: [], view: 'owned', category: 'All', format: '', query: '',
   labels: noLabels(), inSet: false, genre: '', choices: {},
+  picked: new Set(), // on All: the categories switched on under it (none = every category)
   sort: ['title', 'recent', 'creator', 'year', 'format', 'genre'].includes(localStorage.getItem('sort')) ? localStorage.getItem('sort') : 'title',
   editing: null, photos: [], cover: null, prefill: null,
 };
@@ -558,6 +559,11 @@ function matchesQuery(i, q) {
   return q.words.every(w => t.words.includes(w)) || t.compact.includes(q.compact);
 }
 
+// In the category shown: its tab, or on All the categories switched on under it (or every one).
+const inCats = i => (state.category === 'All' ? !state.picked.size || state.picked.has(i.category) : i.category === state.category);
+// The one category shown, if there is one (a tab, or a single one switched on under All).
+const onlyCat = () => (state.category !== 'All' ? state.category : state.picked.size === 1 ? [...state.picked][0] : '');
+
 function filtered() {
   const key = searchKey(state.query);
   const q = key && { words: key.split(' '), compact: key.replace(/ /g, '') };
@@ -565,7 +571,7 @@ function filtered() {
   const picks = Object.entries(state.choices).filter(([, v]) => v);
   // The list is already in the chosen order, so picking items out keeps it.
   return inOrderAll(state.sort, state.inSet).filter(i => inView(i) &&
-    (state.category === 'All' || i.category === state.category) &&
+    inCats(i) &&
     (!state.format || i.format === state.format) &&
     chosen.every(([f, v]) => i[f] === v) &&
     picks.every(([g, v]) => i.choices?.[g] === v) &&
@@ -627,9 +633,12 @@ const AUDIENCE_CLASS = { Adults: ' aud-adults', 'Kids & family': ' aud-kids' };
 // The chosen one always stays tappable, so it can be switched off.
 const chipOff = (n, active) => (n || active ? '' : ' disabled title="Nothing matches together with your other choices"');
 
-// On All: every category you have, with how many items it has here (0 when none). A tap opens it.
-const catChips = perCat => `<div class="chip-group" role="group" aria-label="Categories">${prefs.cats.map(c =>
-  `<button type="button" class="chip" data-cat="${esc(c.id)}"><span aria-hidden="true">${esc(c.icon)}</span> ${esc(c.name)} <span class="count">${perCat.get(c.id) || 0}</span></button>`).join('')}</div>`;
+// On All: every category you have, with how many items it has here (0 when none). Each switches on
+// and off, so All can show any mix of them (Music and Audiobooks together…); none on shows them all.
+const catChips = perCat => `<div class="chip-group" role="group" aria-label="Categories">${prefs.cats.map(c => {
+  const on = state.picked.has(c.id);
+  return `<button type="button" class="chip${on ? ' active' : ''}" data-pick="${esc(c.id)}" aria-pressed="${on}"><span aria-hidden="true">${esc(c.icon)}</span> ${esc(c.name)} <span class="count">${perCat.get(c.id) || 0}</span></button>`;
+}).join('')}</div>`;
 
 // The buttons under the menus. All: only your categories with their counts (no filters, so All shows
 // everything). Film & TV: Type / Style / Audience. Music and the other categories: their genres. Then
@@ -786,18 +795,18 @@ function watchForMore() {
 function render() {
   const items = live();
   if (state.category !== 'All' && !catOf(state.category)) state.category = 'All'; // that category was removed
+  for (const id of state.picked) if (!catOf(id)) state.picked.delete(id);
   // Everything is counted in one pass over the items, so it stays quick with tens of thousands:
   // the three lists, each tab, and the formats and genres found in this category (no "CD" under Film & TV).
   const counts = { owned: 0, wishlist: 0, loaned: 0 };
   const viewItems = [], perCat = new Map(), formatSet = new Set(), genreSet = new Set();
-  const anyCat = state.category === 'All';
   for (const i of items) {
     if (!owned(i)) counts.wishlist++;
     else { counts.owned++; if (i.loaned_to) counts.loaned++; }
     if (!inView(i)) continue;
     viewItems.push(i);
     perCat.set(i.category, (perCat.get(i.category) || 0) + 1);
-    if (!anyCat && i.category !== state.category) continue;
+    if (!inCats(i)) continue;
     if (i.format) formatSet.add(i.format);
     if (i.genre) genreSet.add(i.genre);
   }
@@ -871,10 +880,11 @@ function render() {
     }
     finish();
   } else nodes.push(...list);
-  showCards(nodes, card, JSON.stringify([state.view, state.category, state.format, state.genre, state.labels, state.choices, state.inSet, state.sort, state.query]));
+  showCards(nodes, card, JSON.stringify([state.view, state.category, [...state.picked], state.format, state.genre, state.labels, state.choices, state.inSet, state.sort, state.query]));
 
   const empty = $('#empty');
   const renamed = v => prefs.views[v] !== VIEW_NAMES[v];
+  const shownCats = state.category !== 'All' ? [state.category] : prefs.cats.map(c => c.id).filter(id => state.picked.has(id));
   if (!viewItems.length) {
     empty.innerHTML = {
       owned: `<div class="big">📀</div><h2>Your shelf is empty</h2><p>Tap <b>+</b> to add your first DVD, Blu-ray, CD, vinyl, VHS or audiobook. Tip: use <b>Scan barcode</b> to fill in the details.</p>`,
@@ -882,9 +892,11 @@ function render() {
       loaned: `<div class="big">🤝</div><h2>${renamed('loaned') ? `Nothing in ${esc(prefs.views.loaned)}` : 'Nothing is lent out'}</h2><p>Open an item and fill in <b>${esc(prefs.views.loaned)}</b> to keep track of who has it.</p>`,
     }[state.view];
     empty.hidden = false;
-  } else if (!list.length && state.category !== 'All' && !state.query && !viewItems.some(i => i.category === state.category)) {
-    const c = catOf(state.category);
-    empty.innerHTML = `<div class="big">${esc(c.icon)}</div><h2>Nothing in ${esc(c.name)} yet</h2><p>Tap <b>+</b> to add the first one.</p>`;
+  } else if (!list.length && shownCats.length && !state.query && !viewItems.some(inCats)) {
+    // Only empty categories shown: "Nothing in Games yet", "Nothing in Books or Games yet".
+    const names = shownCats.map(id => esc(catOf(id).name));
+    const icon = shownCats.length === 1 ? `<div class="big">${esc(catOf(shownCats[0]).icon)}</div>` : '';
+    empty.innerHTML = `${icon}<h2>Nothing in ${names.length > 1 ? `${names.slice(0, -1).join(', ')} or ${names.at(-1)}` : names[0]} yet</h2><p>Tap <b>+</b> to add the first one.</p>`;
     empty.hidden = false;
   } else if (!list.length) {
     empty.innerHTML = `<h2>Nothing matches</h2><p>Try a different search or filter.</p>`;
@@ -1044,7 +1056,7 @@ function openItem(item, prefill = null) {
   $('#itemDialogTitle').textContent = item ? 'Edit item' : 'Add item';
   $('#deleteBtn').hidden = !item;
   const src = item || prefill || {};
-  const category = src.category || (state.category !== 'All' ? state.category : prefs.cats[0].id);
+  const category = src.category || onlyCat() || prefs.cats[0].id;
   fillSuggestions();
   buildCategoryField();
   setRadio('category', category);
@@ -2240,9 +2252,10 @@ function toResults() {
   if (window.scrollY > $('#controlsTop').offsetTop) window.scrollTo({ top: 0 });
 }
 
-// Open a category (from its tab, or its button on All), bringing its tab into sight on a narrow screen.
+// Open a category's tab (All again shows everything), bringing the tab fully into sight on a narrow screen.
 function openCategory(id) {
   if (id !== state.category) state.choices = {}; // each category has choices of its own
+  state.picked.clear();
   state.category = id; render(); toResults();
   const t = $('#tabs'), b = t.querySelector('button.active'); if (!b) return;
   const tr = t.getBoundingClientRect(), br = b.getBoundingClientRect(), pad = 16;
@@ -2275,7 +2288,8 @@ function wire() {
   $('#genreFillBtn').addEventListener('click', fillGenres);
   $('#labelFilters').addEventListener('click', e => {
     const c = e.target.closest('.chip'); if (!c) return;
-    if (c.dataset.cat) return openCategory(c.dataset.cat);
+    const pick = c.dataset.pick;
+    if (pick) { state.picked.delete(pick) || state.picked.add(pick); render(); return toResults(); }
     if (c.dataset.toggle === 'inSet') { state.inSet = !state.inSet; render(); return toResults(); }
     // Tapping the chosen button again switches it off.
     const { facet, key, value } = c.dataset;
