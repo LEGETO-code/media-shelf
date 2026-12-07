@@ -1,15 +1,15 @@
 import * as db from './db.js';
 import * as sync from './sync.js';
-import { searchOnline, lookupBarcode, coverToDataURL, FILM_GENRES, findFilmGenres } from './lookup.js';
+import { searchOnline, lookupBarcode, coverToDataURL, canLoad, FILM_GENRES, findFilmGenres } from './lookup.js';
 import { openScanner, readText, fileToCanvas } from './scanner.js';
 import { editPhoto } from './editor.js';
 import { extractFeatures, featuresUpToDate, findMatches, STRONG, FEATURE_VERSION } from './match.js';
 import { isBlob, isDataURL, picSig, picURL, itemAsText } from './pics.js';
-import { resolvePrefs, LABEL_FIELDS, VIEW_NAMES } from './prefs.js';
+import { resolvePrefs, isBooksName, LABEL_FIELDS, VIEW_NAMES } from './prefs.js';
 import { openCustomize } from './customize.js';
 import { makeXlsx, sheetDate, colName, fitWidths } from './xlsx.js';
 
-const APP_VERSION = '2.16.0';
+const APP_VERSION = '2.17.0';
 // Film & TV labels (Type, Style, Audience). Each is optional; tap a selected choice again to clear it.
 // Their names and choices can be changed in Settings → Names & categories (see prefs.js).
 const noLabels = () => Object.fromEntries(LABEL_FIELDS.map(f => [f, '']));
@@ -82,7 +82,8 @@ const byKey = (a, b) => plain(orderKeyOf(a), orderKeyOf(b));
 const today = () => new Date().toISOString().slice(0, 10);
 const live = () => state.items.filter(i => !i.deleted);
 const owned = i => i.status !== 'wishlist';
-const imageOf = i => i.photos?.[0] || i.cover || null;
+// The main picture: the first photo, or the cover (when there's no photo, or you made the cover the main one).
+const imageOf = i => (i.cover_main && i.cover) || i.photos?.[0] || i.cover || null;
 
 function normalizeItem(i) {
   if (!i.photos) i.photos = i.photo ? [i.photo] : [];
@@ -941,11 +942,12 @@ function fillFormatSelect(value) {
   $('#customFormat').value = custom ? value || '' : '';
 }
 
-// The format a new item starts with: the one you use most in that category, or the usual one for its kind.
+// The format a new item starts with: the one you use most in that category, or the usual one for its kind
+// ("Book" in a Books category).
 function defaultFormat(cat) {
   const n = new Map();
   for (const i of live()) if (i.category === cat && i.format) n.set(i.format, (n.get(i.format) || 0) + 1);
-  return [...n].sort((a, b) => b[1] - a[1])[0]?.[0] || KIND_FORMAT[kindOf(cat)] || '';
+  return [...n].sort((a, b) => b[1] - a[1])[0]?.[0] || KIND_FORMAT[kindOf(cat)] || (isBookCat(catOf(cat)) ? 'Book' : '');
 }
 
 // The category buttons and the Film & TV choices are built from your names each time the form opens.
@@ -994,21 +996,37 @@ function buildChoiceFields(cat) {
 }
 const currentFormat = () => ($('#formatSelect').value === '__other' ? $('#customFormat').value.trim() : $('#formatSelect').value);
 
+// The form's main picture: the cover when you made it the main one (or there's no photo), else the first photo.
+const coverIsMain = () => !!state.cover && (state.coverMain || !state.photos.length);
+
 function renderPhotos() {
-  const main = state.photos[0] || state.cover;
+  const coverMain = coverIsMain();
+  const main = coverMain ? state.cover : state.photos[0];
   const prev = $('#photoPreview');
   prev.hidden = !main;
   if (main) prev.src = picURL(main); else prev.removeAttribute('src');
   $('#photoPlaceholder').hidden = !!main;
-  $('#coverNote').hidden = !(main && !state.photos.length && state.cover);
+  $('#coverNote').hidden = !coverMain;
   $('#adjustPhotoBtn').hidden = !main;
-  // Photos taken just now are long pieces of text: they are handed to the images, not written into the HTML.
-  $('#photoStrip').innerHTML = state.photos.map((p, n) => `
-    <div class="ph${n === 0 ? ' main' : ''}" data-n="${n}" role="button" tabindex="0" aria-label="Photo ${n + 1}${n === 0 ? ' (main)' : ', tap to make main'}">
-      <img alt=""><button type="button" class="x" data-remove="${n}" aria-label="Remove photo">×</button>
-    </div>`).join('') +
-    (state.cover && state.photos.length ? `<div class="ph" data-cover="1" title="Cover from the internet"><img alt=""><button type="button" class="x" data-remove="cover" aria-label="Remove cover">×</button></div>` : '');
-  $('#photoStrip').querySelectorAll('.ph').forEach(ph => { ph.querySelector('img').src = picURL(ph.dataset.cover ? state.cover : state.photos[+ph.dataset.n]); });
+  // Every picture once there's a photo, the main one first and marked; tap another to make it the main one.
+  // Each is a real button (an iPhone ignores taps on plain boxes). Photos taken just now are long pieces of
+  // text: they are handed to the images, not written into the HTML.
+  const pics = state.photos.map((p, n) => ({ key: String(n), src: p, label: `Photo ${n + 1}`, remove: 'photo' }));
+  if (state.cover && state.photos.length) pics.push({ key: 'cover', src: state.cover, label: 'Cover from the internet', remove: 'cover' });
+  const mainKey = coverMain ? 'cover' : '0';
+  pics.sort((a, b) => (b.key === mainKey) - (a.key === mainKey));
+  const strip = $('#photoStrip');
+  strip.innerHTML = state.photos.length ? pics.map(p => {
+    const isMain = p.key === mainKey;
+    return `<div class="ph${isMain ? ' main' : ''}">
+      <button type="button" class="pick" data-main="${p.key}" aria-pressed="${isMain}" aria-label="${p.label}${isMain ? ' (the main picture)' : ': make it the main picture'}"><img alt=""></button>
+      <button type="button" class="x" data-remove="${p.key}" aria-label="Remove ${p.remove}">×</button>
+    </div>`;
+  }).join('') : '';
+  strip.querySelectorAll('[data-main]').forEach(b => {
+    const k = b.dataset.main;
+    b.querySelector('img').src = picURL(k === 'cover' ? state.cover : state.photos[+k]);
+  });
 }
 
 // The details that fit the category picked in the form.
@@ -1075,12 +1093,17 @@ function openItem(item, prefill = null) {
   $('#itemDialogTitle').textContent = item ? 'Edit item' : 'Add item';
   $('#deleteBtn').hidden = !item;
   const src = item || prefill || {};
-  const category = src.category || onlyCat() || prefs.cats[0].id;
+  // Something found online (a scanned barcode) goes where it belongs, unless you're looking at a category of
+  // your own (as when filling the form from a result); otherwise the category you're looking at.
+  const here = onlyCat();
+  const category = item ? item.category
+    : (here && !catOf(here)?.builtin ? here : prefill && resultCategory(prefill, here)) || here || prefs.cats[0].id;
   fillSuggestions();
   buildCategoryField();
   setRadio('category', category);
   setRadio('status', src.status || (state.view === 'wishlist' ? 'wishlist' : 'owned'));
-  fillFormatSelect(src.format || defaultFormat(category));
+  // A found result's format only where it fits (no "CD" for a printed book).
+  fillFormatSelect((item || kindOf(category) === src.category ? src.format : '') || defaultFormat(category));
   form.title.value = src.title || '';
   form.creator.value = src.creator || '';
   form.year.value = src.year || '';
@@ -1097,21 +1120,29 @@ function openItem(item, prefill = null) {
   $('#loanDetails').open = !!src.loaned_to;
   state.photos = [...(src.photos || [])];
   state.cover = src.cover || null;
+  state.coverMain = !!src.cover_main;
+  pictureHealed = false;
+  coverTurn++; // a cover still loading for the item shown before is let go
+  // A new item's internet cover is shown once it has loaded, kept as a small picture (shop links can stop
+  // working). Existing items are left as they are, so just opening one doesn't change it.
+  if (!item && isWeb(state.cover)) { const url = state.cover; state.cover = null; useCover(url, true); }
   renderPhotos();
-  // A new item's internet cover is saved as a small picture (shop links can stop working).
-  // Existing items are left as they are, so just opening one doesn't change it.
-  if (!item && isWeb(state.cover)) {
-    const url = state.cover;
-    coverToDataURL(url).then(d => { if (d && state.cover === url) { state.cover = d; renderPhotos(); } });
-  }
   updateCreatorLabel();
   checkDuplicatesLive();
   dlg.showModal();
   dlg.querySelector('.sheet-body').scrollTop = 0;
 }
 
+// Save runs once at a time: a quick second tap would otherwise add the same new item twice.
+let savingItem = false;
 async function saveItem(e) {
   e.preventDefault();
+  if (savingItem) return;
+  savingItem = true;
+  try { await saveItemNow(); } finally { savingItem = false; }
+}
+
+async function saveItemNow() {
   const title = form.title.value.trim();
   const format = currentFormat();
   const err = $('#formError');
@@ -1121,6 +1152,8 @@ async function saveItem(e) {
   const { exact } = findDuplicates({ id: state.editing?.id, title, format, barcode });
   if (exact.length && !state.editing &&
       !confirm(`You already have “${exact[0].title}” (${exact[0].format}).\n\nSave this as another copy anyway?`)) return;
+  // A cover from "Find details" or a barcode that is still loading is waited for, so it isn't lost.
+  if (coverWait) { toast('Getting the cover…', 12000); await coverWait; }
 
   const year = parseInt(form.year.value, 10);
   const now = new Date().toISOString();
@@ -1134,6 +1167,7 @@ async function saveItem(e) {
     format,
     photos: state.photos.slice(0, MAX_PHOTOS),
     cover: state.cover,
+    cover_main: (state.coverMain && !!state.cover && state.photos.length > 0) || null, // kept only when it matters
     notes: form.notes.value.trim(),
     deleted: false,
     updated_at: now,
@@ -1223,9 +1257,9 @@ async function onPhotosPicked(e) {
   }
 }
 
-// "Adjust" on the big picture: edit the main photo (or the cover, when there's no photo).
+// "Adjust" on the big picture: edit the main picture (a photo, or the cover).
 async function adjustMainPhoto() {
-  const usePhoto = state.photos.length > 0;
+  const usePhoto = !coverIsMain() && state.photos.length > 0;
   const src = usePhoto ? state.photos[0] : state.cover;
   if (!src) return;
   let canvas;
@@ -1249,16 +1283,35 @@ async function adjustMainPhoto() {
 function onPhotoStripClick(e) {
   const rm = e.target.closest('[data-remove]');
   if (rm) {
-    if (rm.dataset.remove === 'cover') state.cover = null;
+    if (rm.dataset.remove === 'cover') { state.cover = null; state.coverMain = false; }
     else state.photos.splice(+rm.dataset.remove, 1);
     return renderPhotos();
   }
-  const ph = e.target.closest('.ph[data-n]');
-  if (ph && +ph.dataset.n > 0) {
-    const [p] = state.photos.splice(+ph.dataset.n, 1);
-    state.photos.unshift(p);
-    renderPhotos();
+  const pick = e.target.closest('[data-main]');
+  if (!pick) return;
+  if (pick.dataset.main === 'cover') state.coverMain = true;
+  else {
+    const n = +pick.dataset.main;
+    if (n > 0) state.photos.unshift(...state.photos.splice(n, 1));
+    state.coverMain = false;
   }
+  renderPhotos();
+}
+
+// A category for printed books: one called Books (or My books), or one with a Binding choice.
+const isBookCat = c => !!c && !c.builtin && (isBooksName(c.name) || c.groups.some(g => g.id === 'binding'));
+const booksCatId = () => prefs.cats.find(isBookCat)?.id || '';
+// What "Find details" searches for a category: its kind (films, music, audiobooks), books, or anything.
+const searchKind = id => kindOf(id) || (isBookCat(catOf(id)) ? 'Books' : '');
+
+// The category a found result goes to. A printed book goes to your Books category (Audiobooks if you have
+// none); a book's barcode that doesn't say what it is stays in Audiobooks or Books when one of those is
+// chosen, and otherwise counts as a book.
+function resultCategory(r, current) {
+  const books = booksCatId();
+  if (r.category === 'Books') return books || 'Audiobooks';
+  if (r.isbn && !r.category) return current && [books, 'Audiobooks'].includes(current) ? current : books || 'Audiobooks';
+  return catOf(r.category) ? r.category : '';
 }
 
 // Fill the form from an online result. Only empty fields are filled unless overwrite is true.
@@ -1268,10 +1321,17 @@ async function applyResult(r, overwrite = false) {
   set(form.creator, r.creator);
   set(form.year, r.year);
   if (r.barcode) form.barcode.value = r.barcode;
-  // The result's category (Film & TV, Music, Audiobooks) is only used while one of those is chosen:
-  // a category of your own stays as it is.
-  if (r.category && (overwrite || !state.editing) && catOf(form.category.value)?.builtin && setRadio('category', r.category)) updateCreatorLabel();
-  if (r.format && (overwrite || !state.editing)) fillFormatSelect(r.format);
+  // The result's category (Film & TV, Music, Audiobooks, or your Books) is only used while one of the
+  // three built-in ones is chosen: a category of your own stays as it is.
+  const target = resultCategory(r, form.category.value);
+  if (target && target !== form.category.value && (overwrite || !state.editing) && catOf(form.category.value)?.builtin && setRadio('category', target)) updateCreatorLabel();
+  // Its format only where it fits (no "CD" for a printed book, or in a category of your own).
+  if (r.format && (overwrite || !state.editing) && kindOf(form.category.value) === r.category) fillFormatSelect(r.format);
+  // Choices it knows, such as a book's binding, where the category has them and none is picked yet.
+  for (const [g, v] of Object.entries(r.choices || {})) {
+    const radio = form.querySelector(`input[name="choice_${CSS.escape(g)}"][value="${CSS.escape(v)}"]`);
+    if (radio && (overwrite || !form.querySelector(`input[name="choice_${CSS.escape(g)}"]:checked`))) { radio.checked = true; lastChecked[`choice_${g}`] = v; }
+  }
   if (r.subgenre && !form.subgenre.value) form.subgenre.value = r.subgenre;
   if (r.genre) {
     const input = isFilm(form.category.value) ? form.film_genre : form.genre;
@@ -1285,13 +1345,28 @@ async function applyResult(r, overwrite = false) {
       if (radio) { radio.checked = true; lastChecked[f] = r[f]; }
     }
   });
-  if (r.cover) {
-    state.cover = r.cover;
-    renderPhotos();
-    const data = await coverToDataURL(r.cover);
-    if (data && state.cover === r.cover) { state.cover = data; renderPhotos(); }
-  }
   checkDuplicatesLive();
+  // The cover follows once it has loaded (Save waits for it), so the details show straight away.
+  if (r.cover) useCover(r.cover);
+}
+
+// An internet cover takes its place only once it has loaded (kept as a small picture where the site
+// allows it), so a dead link never replaces the picture you had. If another result is tapped, or the
+// form is closed, before it has loaded, it is let go.
+let coverTurn = 0, coverWait = null;
+function useCover(url, quiet = false) {
+  const p = loadCover(url, quiet);
+  coverWait = p;
+  p.finally(() => { if (coverWait === p) coverWait = null; });
+  return p;
+}
+async function loadCover(url, quiet) {
+  const turn = ++coverTurn;
+  const data = await coverToDataURL(url);
+  const ok = !!data || await canLoad(url);
+  if (turn !== coverTurn || !dlg.open) return;
+  if (ok) { state.cover = data || url; renderPhotos(); }
+  else if (!quiet) toast(state.cover || state.photos.length ? "That cover couldn't be loaded, so your picture stays as it was." : "That cover couldn't be loaded.");
 }
 
 async function findDetails() {
@@ -1301,7 +1376,7 @@ async function findDetails() {
   if (!navigator.onLine) { toast('You are offline. Finding details needs internet.'); return; }
   box.hidden = false;
   box.innerHTML = '<p class="muted">Searching…</p>';
-  const results = await searchOnline(q, kindOf(form.category.value));
+  const results = await searchOnline(q, searchKind(form.category.value));
   if (!results.length) { box.innerHTML = '<p class="muted">Nothing found online. Check the spelling, or fill the details in yourself.</p>'; return; }
   box.innerHTML = results.map((r, n) => `
     <button type="button" class="result" data-n="${n}">
@@ -1487,17 +1562,75 @@ function setBadge(status, detail) {
 sync.onStatus(async (status, detail) => {
   setBadge(status, detail);
   if (status === 'synced') {
-    if (detail?.changed) { await load(); scheduleWarm(); }
-    else {
+    // Many items sent at once (after importing a backup, say) are read back in one go.
+    if (detail?.changed || (detail?.pushed?.length || 0) > 200) {
+      const editing = state.editing;
+      await load(); scheduleWarm();
+      // The item open in the form gets the new copies of its pictures too.
+      const now = editing && dlg.open && state.items[itemAt(editing.id)];
+      if (now) swapFormPictures(pictureSwaps(editing, now));
+    } else {
       // Nothing came down from the cloud: only the items just sent up change (they are no longer waiting).
       for (const p of detail?.pushed || []) {
         const item = state.items[itemAt(p.id)];
         if (item && item.updated_at === p.updated_at) item.dirty = false;
       }
+      // Sending them saved them again, so their pictures are new copies now.
+      freshPictures((detail?.pushed || []).map(p => p.id));
     }
   }
   if (settings.open) refreshSettings();
 });
+
+// An iPhone keeps each stored picture as a file that is replaced whenever its item is saved again (sync
+// does that just after sending an item), and a picture read before then stops working there: it shows
+// as broken. So when that happens the pictures in memory are swapped for the new copies: in the list (in
+// place, so nothing has to be sorted or redrawn), on the cards showing them, and in the form if it's open.
+// A picture that fails to show anyway gets the same repair (see wirePictureRepair).
+function pictureSwaps(old, fresh, swaps = new Map()) {
+  const pair = (a, b) => { if (isBlob(a) && isBlob(b) && a !== b && picSig(a) === picSig(b)) swaps.set(a, b); };
+  (old.photos || []).forEach((p, n) => pair(p, fresh.photos?.[n]));
+  pair(old.cover, fresh.cover);
+  return swaps;
+}
+async function freshPictures(ids) {
+  const swaps = new Map();
+  for (const id of ids) {
+    const item = state.items[itemAt(id)];
+    if (!item || !(item.photos.some(isBlob) || isBlob(item.cover))) continue;
+    const fresh = await db.getItem(id).catch(() => null);
+    if (!fresh) continue;
+    const found = pictureSwaps(item, normalizeItem(fresh), new Map());
+    if (!found.size) continue;
+    item.photos = item.photos.map(p => found.get(p) || p);
+    if (found.has(item.cover)) item.cover = found.get(item.cover);
+    for (const img of document.querySelectorAll(`#grid [data-id="${CSS.escape(id)}"] img[data-local]`)) img.src = picURL(imageOf(item), item.id);
+    found.forEach((b, a) => swaps.set(a, b));
+  }
+  swapFormPictures(swaps);
+}
+function swapFormPictures(swaps) {
+  if (!swaps.size || !dlg.open) return;
+  state.photos = state.photos.map(p => swaps.get(p) || p);
+  if (swaps.has(state.cover)) state.cover = swaps.get(state.cover);
+  renderPhotos();
+}
+// Once per opening of the form: a picture in it that doesn't show is read again from storage.
+let pictureHealed = false;
+function wirePictureRepair() {
+  $('#grid').addEventListener('error', e => {
+    const img = e.target;
+    if (img.tagName !== 'IMG' || !img.dataset.local || img.dataset.healed) return;
+    img.dataset.healed = '1';
+    const id = img.closest('[data-id]')?.dataset.id;
+    if (id) freshPictures([id]);
+  }, true);
+  $('#itemDialog').addEventListener('error', e => {
+    if (e.target.tagName !== 'IMG' || pictureHealed || !state.editing || !e.target.src.startsWith('blob:')) return;
+    pictureHealed = true;
+    freshPictures([state.editing.id]);
+  }, true);
+}
 
 let syncTimer;
 function scheduleSync(delay = 1500) {
@@ -1612,7 +1745,7 @@ async function fillGenres() {
 // right one or skip. Nothing is saved without a tap (picked automatically, it was too often a different
 // album, book or film with the same name).
 let picRun = null; // { list, at, found, choices, picked, last, busy, token }
-const itemsWithoutPicture = () => live().filter(i => !i.photos?.length && !i.cover && kindOf(i.category))
+const itemsWithoutPicture = () => live().filter(i => !i.photos?.length && !i.cover && searchKind(i.category))
   .sort((a, b) => byKey(a.title, b.title));
 
 function refreshPicCard() {
@@ -1636,7 +1769,7 @@ const vagueCreator = s => !s || /^(various( artists)?|unknown( artist)?|v\.?a\.?
 
 // The covers found online for one item, the closest match first.
 async function coverChoices(item, query = '') {
-  const kind = kindOf(item.category);
+  const kind = searchKind(item.category);
   const queries = query ? [query] : [...new Set([
     kind !== 'Movies' && !vagueCreator(item.creator) ? `${item.title} ${item.creator}` : null,
     item.title, item.title.split(' – ')[0],
@@ -2291,6 +2424,7 @@ function openCategory(id) {
 function wire() {
   wireScrollPanel();
   wirePictures();
+  wirePictureRepair();
   applyTheme(localStorage.getItem('theme'));
   $('#themeChoice').addEventListener('change', e => applyTheme(e.target.value));
   $('#views').addEventListener('click', e => {
@@ -2338,10 +2472,13 @@ function wire() {
   $('#categoryField').addEventListener('change', () => {
     // A format that doesn't fit the new category (a "DVD" album) switches to the usual one.
     const cat = form.category.value, kind = kindOf(cat), fmt = currentFormat();
-    const wrong = kind === 'Movies' ? AUDIO_FORMATS.includes(fmt)
-      : kind ? VIDEO_FORMATS.includes(fmt)
-      // A category of your own: switch when none of its items has this format but some have another.
-      : live().some(i => i.category === cat && i.format) && !live().some(i => i.category === cat && i.format === fmt);
+    const own = live().filter(i => i.category === cat && i.format);
+    const wrong = kind === 'Movies' ? [...AUDIO_FORMATS, 'Book'].includes(fmt)
+      : kind ? [...VIDEO_FORMATS, 'Book'].includes(fmt)
+      // A category of your own: switch when none of its items has this format but some have another,
+      // or (with none yet) when it's a disc or tape format and this is a Books category (no "DVD" book).
+      : own.length ? !own.some(i => i.format === fmt)
+      : isBookCat(catOf(cat)) && [...VIDEO_FORMATS, ...AUDIO_FORMATS].includes(fmt);
     if (wrong) { fillFormatSelect(defaultFormat(cat)); checkDuplicatesLive(); }
     updateCreatorLabel();
   });

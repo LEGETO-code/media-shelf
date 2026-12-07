@@ -61,6 +61,7 @@ async function itunesSearch(query, category) {
     Movies: 'media=movie&entity=movie',
     Music: 'media=music&entity=album',
     Audiobooks: 'media=audiobook&entity=audiobook',
+    Books: 'media=ebook&entity=ebook',
   }[category] || 'media=all';
   const data = await jsonp(`https://itunes.apple.com/search?term=${encodeURIComponent(query)}&${opts}&limit=12&country=${country}`);
   return (data?.results || []).map(r => ({
@@ -291,21 +292,29 @@ async function musicbrainzSearch(query) {
   }));
 }
 
-async function openLibrarySearch(query) {
+async function openLibrarySearch(query, category = 'Audiobooks') {
   const data = await getJSON(`https://openlibrary.org/search.json?q=${encodeURIComponent(query)}&limit=8&fields=title,author_name,first_publish_year,cover_i`);
   return (data?.docs || []).map(d => ({
     title: d.title,
     creator: (d.author_name || []).slice(0, 2).join(', '),
     year: d.first_publish_year || null,
     cover: d.cover_i ? `https://covers.openlibrary.org/b/id/${d.cover_i}-L.jpg` : null,
-    category: 'Audiobooks',
+    category,
     source: 'Open Library',
   }));
 }
 
+// Books: Apple Books first (good covers), then Open Library (older and less known books), asked together.
+async function bookSearch(query) {
+  const [apple, ol] = await Promise.all([itunesSearch(query, 'Books'), openLibrarySearch(query, 'Books')]);
+  return [...apple.slice(0, 8), ...ol].slice(0, 15);
+}
+
+/** Find details online. category: Movies, Music, Audiobooks, Books, or '' for anything. */
 export async function searchOnline(query, category) {
   if (!query?.trim() || !navigator.onLine) return [];
   if (category === 'Movies') return wikipediaFilmSearch(query.trim());
+  if (category === 'Books') return bookSearch(query.trim());
   let results = await itunesSearch(query, category);
   if (results.length < 3) {
     const more = category === 'Music' ? await musicbrainzSearch(query)
@@ -318,14 +327,25 @@ export async function searchOnline(query, category) {
 // ---------- look up a barcode ----------
 const isISBN = code => /^97[89]\d{10}$/.test(code);
 
+// A book's barcode (ISBN). The edition says what it is: a printed book (and its binding), or an
+// audiobook on CD. When it doesn't say, category is left empty and the app decides (see resultCategory).
 async function openLibraryISBN(code) {
-  const data = await getJSON(`https://openlibrary.org/search.json?isbn=${code}&fields=title,author_name,first_publish_year,cover_i`);
+  const [data, ed] = await Promise.all([
+    getJSON(`https://openlibrary.org/search.json?isbn=${code}&fields=title,author_name,first_publish_year,cover_i`),
+    getJSON(`https://openlibrary.org/isbn/${code}.json`),
+  ]);
   const d = data?.docs?.[0];
-  if (!d) return null;
+  if (!d?.title && !ed?.title) return null;
+  const pf = String(ed?.physical_format || '').toLowerCase();
+  const audio = /audio|\bcd\b|cassette|mp3/.test(pf);
+  const binding = audio ? null : /hard/.test(pf) ? 'Hardback' : /paper|mass market/.test(pf) ? 'Paperback' : /kindle|e-?book/.test(pf) ? 'Kindle' : null;
+  const coverId = d?.cover_i || ed?.covers?.find(c => c > 0);
   return {
-    title: d.title, creator: (d.author_name || []).slice(0, 2).join(', '), year: d.first_publish_year || null,
-    cover: d.cover_i ? `https://covers.openlibrary.org/b/id/${d.cover_i}-L.jpg` : `https://covers.openlibrary.org/b/isbn/${code}-L.jpg`,
-    category: 'Audiobooks', format: 'CD', source: 'Open Library',
+    title: d?.title || ed.title, creator: (d?.author_name || []).slice(0, 2).join(', '),
+    year: d?.first_publish_year || +(String(ed?.publish_date || '').match(/\b\d{4}\b/)?.[0]) || null,
+    cover: coverId ? `https://covers.openlibrary.org/b/id/${coverId}-L.jpg` : null,
+    isbn: true, category: audio ? 'Audiobooks' : pf ? 'Books' : null, format: audio ? 'CD' : null,
+    choices: binding ? { binding } : null, source: 'Open Library',
   };
 }
 
@@ -380,21 +400,33 @@ export async function lookupBarcode(code) {
   return null;
 }
 
+/** Whether a picture on the web loads (and isn't a site's tiny blank "no cover" image). */
+export const canLoad = (url, timeout = 10000) => new Promise(ok => {
+  const img = new Image();
+  const t = setTimeout(() => { img.src = ''; ok(false); }, timeout);
+  img.onload = () => { clearTimeout(t); ok(img.naturalWidth > 9 && img.naturalHeight > 9); };
+  img.onerror = () => { clearTimeout(t); ok(false); };
+  img.src = url;
+});
+
 // Try to turn an online cover into a small stored picture (so it works offline and syncs).
 // Some sites don't allow this; then we keep the web address and the app caches the image.
 export async function coverToDataURL(url, max = 600) {
+  const ctrl = new AbortController();
+  const t = setTimeout(() => ctrl.abort(), 10000);
   try {
-    const res = await fetch(url, { mode: 'cors' });
+    const res = await fetch(url, { mode: 'cors', signal: ctrl.signal });
     if (!res.ok) return null;
     const blob = await res.blob();
     const bmpUrl = URL.createObjectURL(blob);
     try {
       const img = await new Promise((ok, bad) => { const i = new Image(); i.onload = () => ok(i); i.onerror = bad; i.src = bmpUrl; });
+      if (img.naturalWidth < 10 || img.naturalHeight < 10) return null; // a site's blank "no cover" image
       const s = Math.min(1, max / Math.max(img.naturalWidth, img.naturalHeight));
       const c = document.createElement('canvas');
       c.width = Math.round(img.naturalWidth * s); c.height = Math.round(img.naturalHeight * s);
       c.getContext('2d').drawImage(img, 0, 0, c.width, c.height);
       return c.toDataURL('image/jpeg', 0.8);
     } finally { URL.revokeObjectURL(bmpUrl); }
-  } catch { return null; }
+  } catch { return null; } finally { clearTimeout(t); }
 }

@@ -54,19 +54,20 @@ export function picSig(v) {
 }
 
 // Showing a picture that is a file needs a short link to it ("blob:…"). Each item's card keeps one
-// link per picture, made again only when its picture changes; other uses get one link per file.
-const keyed = new Map(); // key -> { sig, url }
+// link per picture, made again only when its file changes (on an iPhone a link to a file that was
+// replaced shows nothing, so a new copy of the same picture gets a new link); other uses get one per file.
+const keyed = new Map(); // key -> { blob, url }
 const loose = new WeakMap(); // Blob -> url
 export function picURL(v, key) {
   if (!v) return '';
   if (!isBlob(v)) return v;
   if (key) {
-    const sig = picSig(v), hit = keyed.get(key);
-    if (hit && hit.sig === sig) return hit.url;
+    const hit = keyed.get(key);
+    if (hit && hit.blob === v) return hit.url;
     // The old link may still be on a card that is about to be replaced: let it go a little later.
     if (hit) setTimeout(() => URL.revokeObjectURL(hit.url), 10000);
     const url = URL.createObjectURL(v);
-    keyed.set(key, { sig, url });
+    keyed.set(key, { blob: v, url });
     return url;
   }
   let url = loose.get(v);

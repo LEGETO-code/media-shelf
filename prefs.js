@@ -39,6 +39,7 @@ const SUGGESTED_GROUPS = {
     { id: 'kind', name: 'Kind', options: ['Fiction', 'Non-fiction'] }, AUDIENCE_GROUP],
 };
 const isBooks = name => /^(my )?books?$/i.test(String(name || '').trim());
+export const isBooksName = isBooks;
 const suggestedGroups = c => (c.id === 'Audiobooks' ? SUGGESTED_GROUPS.audiobooks : isBooks(c.name) ? SUGGESTED_GROUPS.books : [])
   .map(g => ({ id: g.id, name: g.name, options: g.options.map(value => ({ value, label: value })) }));
 // The "Box set / series" box: films, audiobooks and books have it to start with; any category can.
