@@ -28,6 +28,7 @@ A free app for cataloguing your physical media (DVD, Blu-ray, 4K UHD, VHS, Laser
 - **Version 2.14.1:** Books get **Kindle** under Binding (also added once to Books choices saved before; remove it and it stays removed). Quicker in very big collections: the list keeps each sort order until something changes, counts everything in one pass, and prepares search in quiet moments, so with 30,000 items a tap shows its result in under a tenth of a second and the first letter typed no longer pauses. Fixed: closing and quickly reopening Names & categories (or Find pictures) could lose the next Save.
 - **Version 2.14.2:** the **All** tab no longer shows the Film & TV buttons (Movie, TV series…): it has only **Box sets & series**, which covers every category. Each category's own buttons are in its tab, and how many items each category has is the number on its tab.
 - **Version 2.14.3:** a category with nothing in it shows **0** on its tab (e.g. Games 0), so every category's count is there to read.
+- **Version 2.14.4:** **Wishlist** and **Lent out** show **0** too when they're empty.
 - Costs nothing. It uses GitHub Pages (free hosting) and Supabase's free plan (sync), with no card, no trial and no subscription.
 
 ## Files
